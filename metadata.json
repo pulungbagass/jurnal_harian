@@ -1,0 +1,6 @@
+{
+  "name": "Jurnal Harian",
+  "description": "Aplikasi jurnal harian pribadi multi-pengguna dengan foto, linimasa, kalender interaktif, dan sinkronisasi iCal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,107 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { cookies } from 'next/headers';
+import type { NextRequest, NextResponse } from 'next/server';
+import { query } from '@/lib/db';
+import {
+  SESSION_COOKIE_NAME,
+  signSessionToken,
+  verifySessionToken,
+  type SessionPayload,
+} from '@/lib/jwt';
+import type { UserProfile } from '@/types/journal';
+
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, 12);
+}
+
+export async function verifyPassword(password: string, hash: string): Promise<boolean> {
+  return bcrypt.compare(password, hash);
+}
+
+export function generateCalendarFeedToken(): string {
+  return crypto.randomBytes(24).toString('hex');
+}
+
+export function attachSessionCookie(
+  response: NextResponse,
+  token: string,
+  request?: NextRequest
+): void {
+  const forwardedProto = request?.headers.get('x-forwarded-proto');
+  const isHttps =
+    process.env.NODE_ENV === 'production' ||
+    forwardedProto === 'https' ||
+    request?.nextUrl.protocol === 'https:';
+
+  response.cookies.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 7, // 7 days
+  });
+}
+
+export function clearSessionCookie(response: NextResponse, request?: NextRequest): void {
+  const forwardedProto = request?.headers.get('x-forwarded-proto');
+  const isHttps =
+    process.env.NODE_ENV === 'production' ||
+    forwardedProto === 'https' ||
+    request?.nextUrl.protocol === 'https:';
+
+  response.cookies.set(SESSION_COOKIE_NAME, '', {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  });
+}
+
+export async function createAndAttachSession(
+  response: NextResponse,
+  payload: SessionPayload,
+  request?: NextRequest
+): Promise<void> {
+  const token = await signSessionToken(payload);
+  attachSessionCookie(response, token, request);
+}
+
+export async function getSessionFromCookies(): Promise<SessionPayload | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return null;
+  return verifySessionToken(token);
+}
+
+export async function getAuthenticatedUser(): Promise<UserProfile | null> {
+  const session = await getSessionFromCookies();
+  if (!session) return null;
+
+  const result = await query<UserProfile>(
+    `SELECT id, name, email, timezone, preferred_theme, created_at::text, updated_at::text
+     FROM users
+     WHERE id = $1
+     LIMIT 1`,
+    [session.sub]
+  );
+
+  return result.rows[0] ?? null;
+}
+
+export function verifySameOrigin(request: NextRequest): boolean {
+  const origin = request.headers.get('origin');
+  if (!origin) return true;
+
+  const host =
+    request.headers.get('x-forwarded-host') ?? request.headers.get('host');
+  if (!host) return false;
+
+  try {
+    const originHost = new URL(origin).host;
+    return originHost === host;
+  } catch {
+    return false;
+  }
+}
