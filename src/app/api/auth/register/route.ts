@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { handleApiError } from '@/lib/api-error';
 import {
@@ -6,7 +7,7 @@ import {
   hashPassword,
   verifySameOrigin,
 } from '@/lib/auth';
-import { withTransaction } from '@/lib/db';
+import { query, runTransaction } from '@/lib/db';
 import { registerSchema } from '@/lib/validation';
 import type { UserProfile } from '@/types/journal';
 
@@ -35,49 +36,44 @@ export async function POST(request: NextRequest) {
 
     const { name, email, password } = parsed.data;
     const normalizedEmail = email.trim().toLowerCase();
-    const passwordHash = await hashPassword(password);
-    const feedToken = generateCalendarFeedToken();
 
-    const user = await withTransaction(async (client) => {
-      const existing = await client.query<{ id: string }>(
-        'SELECT id FROM users WHERE email = $1 LIMIT 1',
-        [normalizedEmail]
-      );
-      if (existing.rows.length > 0) {
-        return null;
-      }
-
-      const userInsert = await client.query<UserProfile>(
-        `INSERT INTO users (name, email, password_hash)
-         VALUES ($1, $2, $3)
-         RETURNING id, name, email, timezone, preferred_theme, created_at::text, updated_at::text`,
-        [name, normalizedEmail, passwordHash]
-      );
-      const createdUser = userInsert.rows[0];
-
-      for (const cat of DEFAULT_CATEGORIES) {
-        await client.query(
-          `INSERT INTO categories (user_id, name, slug, color_hex, is_default)
-           VALUES ($1, $2, $3, $4, TRUE)`,
-          [createdUser.id, cat.name, cat.slug, cat.colorHex]
-        );
-      }
-
-      await client.query(
-        `INSERT INTO calendar_integrations (user_id, is_enabled, sync_mode, access_token_enc)
-         VALUES ($1, FALSE, 'every_entry', $2)`,
-        [createdUser.id, feedToken]
-      );
-
-      return createdUser;
-    });
-
-    if (!user) {
+    const existing = await query<{ id: string }>(
+      'SELECT id FROM users WHERE email = $1 LIMIT 1',
+      [normalizedEmail]
+    );
+    if (existing.rows.length > 0) {
       return NextResponse.json(
         { error: 'Email tersebut sudah terdaftar. Silakan masuk atau gunakan email lain.' },
         { status: 409 }
       );
     }
+
+    const userId = crypto.randomUUID();
+    const passwordHash = await hashPassword(password);
+    const feedToken = generateCalendarFeedToken();
+
+    const results = await runTransaction((tx) => [
+      tx.query(
+        `INSERT INTO users (id, name, email, password_hash)
+         VALUES ($1::uuid, $2, $3, $4)
+         RETURNING id, name, email, timezone, preferred_theme, created_at::text, updated_at::text`,
+        [userId, name, normalizedEmail, passwordHash]
+      ),
+      ...DEFAULT_CATEGORIES.map((cat) =>
+        tx.query(
+          `INSERT INTO categories (user_id, name, slug, color_hex, is_default)
+           VALUES ($1::uuid, $2, $3, $4, TRUE)`,
+          [userId, cat.name, cat.slug, cat.colorHex]
+        )
+      ),
+      tx.query(
+        `INSERT INTO calendar_integrations (user_id, is_enabled, sync_mode, access_token_enc)
+         VALUES ($1::uuid, FALSE, 'every_entry', $2)`,
+        [userId, feedToken]
+      ),
+    ]);
+
+    const user = results[0].rows[0] as UserProfile;
 
     const response = NextResponse.json({ user }, { status: 201 });
     await createAndAttachSession(
@@ -87,6 +83,17 @@ export async function POST(request: NextRequest) {
     );
     return response;
   } catch (error) {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      (error as { code?: unknown }).code === '23505'
+    ) {
+      return NextResponse.json(
+        { error: 'Email tersebut sudah terdaftar. Silakan masuk atau gunakan email lain.' },
+        { status: 409 }
+      );
+    }
     return handleApiError(error, 'Terjadi kesalahan saat mendaftarkan akun.');
   }
 }

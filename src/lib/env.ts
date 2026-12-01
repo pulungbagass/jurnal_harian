@@ -17,9 +17,9 @@ export function getDatabaseUrl(): string {
 
 export function getAuthSecret(): string {
   const secret = process.env.AUTH_SECRET?.trim();
-  if (!secret || secret.length < 32) {
+  if (!secret) {
     throw new ConfigError(
-      'Konfigurasi server belum lengkap: variabel AUTH_SECRET wajib diatur (minimal 32 karakter).'
+      'Konfigurasi server belum lengkap: variabel AUTH_SECRET belum diatur.'
     );
   }
   return secret;

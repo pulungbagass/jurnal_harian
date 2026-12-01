@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { handleApiError, isValidUuid } from '@/lib/api-error';
 import { getAuthenticatedUser, verifySameOrigin } from '@/lib/auth';
-import { withTransaction } from '@/lib/db';
+import { query, runTransaction } from '@/lib/db';
 import { fetchSingleUserEntry, fetchUserEntries } from '@/lib/entries-query';
 import { createEntrySchema, timeOfDayEnum } from '@/lib/validation';
 
@@ -82,25 +83,30 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const createdId = await withTransaction(async (client) => {
-      if (data.category_id) {
-        const catCheck = await client.query<{ id: string }>(
-          'SELECT id FROM categories WHERE id = $1::uuid AND user_id = $2::uuid LIMIT 1',
-          [data.category_id, user.id]
+    if (data.category_id) {
+      const catCheck = await query<{ id: string }>(
+        'SELECT id FROM categories WHERE id = $1::uuid AND user_id = $2::uuid LIMIT 1',
+        [data.category_id, user.id]
+      );
+      if (catCheck.rows.length === 0) {
+        return NextResponse.json(
+          { error: 'Kategori yang dipilih tidak ditemukan.' },
+          { status: 400 }
         );
-        if (catCheck.rows.length === 0) {
-          throw new Error('INVALID_CATEGORY');
-        }
       }
+    }
 
-      const entryInsert = await client.query<{ id: string }>(
+    const entryId = crypto.randomUUID();
+
+    await runTransaction((tx) => [
+      tx.query(
         `INSERT INTO journal_entries (
-           user_id, category_id, title, subtitle, body,
+           id, user_id, category_id, title, subtitle, body,
            entry_date, entry_time, time_of_day, is_favorite
          )
-         VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::date, $7::time, $8, $9)
-         RETURNING id`,
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::date, $8::time, $9, $10)`,
         [
+          entryId,
           user.id,
           data.category_id ?? null,
           data.title && data.title.length > 0 ? data.title : null,
@@ -111,13 +117,9 @@ export async function POST(request: NextRequest) {
           data.time_of_day,
           data.is_favorite ?? false,
         ]
-      );
-
-      const entryId = entryInsert.rows[0].id;
-
-      for (let i = 0; i < data.photos.length; i += 1) {
-        const photo = data.photos[i];
-        await client.query(
+      ),
+      ...data.photos.map((photo, idx) =>
+        tx.query(
           `INSERT INTO entry_photos (
              entry_id, user_id, blob_url, blob_pathname,
              mime_type, file_size_bytes, sort_order
@@ -130,23 +132,15 @@ export async function POST(request: NextRequest) {
             photo.blob_pathname,
             photo.mime_type,
             photo.file_size_bytes,
-            i,
+            idx,
           ]
-        );
-      }
+        )
+      ),
+    ]);
 
-      return entryId;
-    });
-
-    const entry = await fetchSingleUserEntry(user.id, createdId);
+    const entry = await fetchSingleUserEntry(user.id, entryId);
     return NextResponse.json({ entry }, { status: 201 });
   } catch (error) {
-    if (error instanceof Error && error.message === 'INVALID_CATEGORY') {
-      return NextResponse.json(
-        { error: 'Kategori yang dipilih tidak ditemukan.' },
-        { status: 400 }
-      );
-    }
     return handleApiError(error, 'Gagal menyimpan catatan jurnal.');
   }
 }

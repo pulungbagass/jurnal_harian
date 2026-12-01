@@ -1,4 +1,5 @@
 import { SignJWT, jwtVerify } from 'jose';
+import { ConfigError } from '@/lib/env';
 
 export const SESSION_COOKIE_NAME = 'jurnal_session';
 
@@ -10,9 +11,9 @@ export interface SessionPayload {
 
 function getSecretBytes(): Uint8Array {
   const secret = process.env.AUTH_SECRET?.trim();
-  if (!secret || secret.length < 32) {
-    throw new Error(
-      'Konfigurasi server belum lengkap: AUTH_SECRET wajib diatur minimal 32 karakter.'
+  if (!secret) {
+    throw new ConfigError(
+      'Konfigurasi server belum lengkap: variabel AUTH_SECRET belum diatur.'
     );
   }
   return new TextEncoder().encode(secret);

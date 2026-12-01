@@ -94,13 +94,16 @@ export function verifySameOrigin(request: NextRequest): boolean {
   const origin = request.headers.get('origin');
   if (!origin) return true;
 
-  const host =
+  const rawHost =
     request.headers.get('x-forwarded-host') ?? request.headers.get('host');
-  if (!host) return false;
+  if (!rawHost) return false;
+
+  const expectedHost = rawHost.split(',')[0]?.trim().toLowerCase();
+  if (!expectedHost) return false;
 
   try {
-    const originHost = new URL(origin).host;
-    return originHost === host;
+    const originHost = new URL(origin).host.toLowerCase();
+    return originHost === expectedHost;
   } catch {
     return false;
   }

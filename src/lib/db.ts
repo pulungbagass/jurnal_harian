@@ -1,40 +1,38 @@
-import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from '@neondatabase/serverless';
+import {
+  neon,
+  type NeonQueryFunction,
+  type NeonQueryFunctionInTransaction,
+  type NeonQueryPromise,
+} from '@neondatabase/serverless';
 import { getDatabaseUrl } from '@/lib/env';
 
-let cachedPool: Pool | null = null;
+type SqlClient = NeonQueryFunction<false, true>;
+export type SqlTx = NeonQueryFunctionInTransaction<false, true>;
+
+let cachedSql: SqlClient | null = null;
 let cachedUrl: string | null = null;
 
-export function getPool(): Pool {
+export function getSql(): SqlClient {
   const databaseUrl = getDatabaseUrl();
-  if (!cachedPool || cachedUrl !== databaseUrl) {
-    cachedPool = new Pool({ connectionString: databaseUrl });
+  if (!cachedSql || cachedUrl !== databaseUrl) {
+    cachedSql = neon(databaseUrl, { fullResults: true });
     cachedUrl = databaseUrl;
   }
-  return cachedPool;
+  return cachedSql;
 }
 
-export async function query<T extends QueryResultRow = QueryResultRow>(
+export async function query<T = Record<string, unknown>>(
   text: string,
   params: unknown[] = []
-): Promise<QueryResult<T>> {
-  const pool = getPool();
-  return pool.query<T>(text, params);
+): Promise<{ rows: T[] }> {
+  const sql = getSql();
+  const res = await sql.query(text, params);
+  return { rows: res.rows as T[] };
 }
 
-export async function withTransaction<T>(
-  callback: (client: PoolClient) => Promise<T>
-): Promise<T> {
-  const pool = getPool();
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const result = await callback(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+export async function runTransaction(
+  buildQueries: (tx: SqlTx) => NeonQueryPromise<false, true>[]
+) {
+  const sql = getSql();
+  return sql.transaction(buildQueries);
 }

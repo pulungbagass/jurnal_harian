@@ -5,9 +5,21 @@ import {
   getAuthenticatedUser,
   verifySameOrigin,
 } from '@/lib/auth';
-import { query, withTransaction } from '@/lib/db';
+import { query, runTransaction, type SqlTx } from '@/lib/db';
 import { settingsUpdateSchema } from '@/lib/validation';
 import type { CalendarIntegration, UserProfile } from '@/types/journal';
+
+interface RawCalRow {
+  id: string;
+  user_id: string;
+  is_enabled: boolean;
+  google_calendar_id: string | null;
+  sync_mode: 'every_entry' | 'daily_summary';
+  access_token_enc: string | null;
+  last_synced_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export async function GET() {
   try {
@@ -16,17 +28,7 @@ export async function GET() {
       return NextResponse.json({ error: 'Silakan masuk terlebih dahulu.' }, { status: 401 });
     }
 
-    const calRes = await query<{
-      id: string;
-      user_id: string;
-      is_enabled: boolean;
-      google_calendar_id: string | null;
-      sync_mode: 'every_entry' | 'daily_summary';
-      access_token_enc: string | null;
-      last_synced_at: string | null;
-      created_at: string;
-      updated_at: string;
-    }>(
+    const calRes = await query<RawCalRow>(
       `SELECT id, user_id, is_enabled, google_calendar_id, sync_mode,
               access_token_enc, last_synced_at::text, created_at::text, updated_at::text
        FROM calendar_integrations
@@ -38,7 +40,7 @@ export async function GET() {
     let integrationRow = calRes.rows[0];
     if (!integrationRow) {
       const freshToken = generateCalendarFeedToken();
-      const inserted = await query<typeof integrationRow>(
+      const inserted = await query<RawCalRow>(
         `INSERT INTO calendar_integrations (user_id, is_enabled, sync_mode, access_token_enc)
          VALUES ($1::uuid, FALSE, 'every_entry', $2)
          RETURNING id, user_id, is_enabled, google_calendar_id, sync_mode,
@@ -48,7 +50,7 @@ export async function GET() {
       integrationRow = inserted.rows[0];
     } else if (!integrationRow.access_token_enc) {
       const freshToken = generateCalendarFeedToken();
-      const updated = await query<typeof integrationRow>(
+      const updated = await query<RawCalRow>(
         `UPDATE calendar_integrations
          SET access_token_enc = $1, updated_at = NOW()
          WHERE id = $2::uuid AND user_id = $3::uuid
@@ -98,46 +100,60 @@ export async function PATCH(request: NextRequest) {
     }
 
     const data = parsed.data;
+    const shouldUpdateUser =
+      data.name !== undefined ||
+      data.timezone !== undefined ||
+      data.preferred_theme !== undefined;
 
-    const result = await withTransaction(async (client) => {
-      let updatedUser = user;
-      if (
-        data.name !== undefined ||
-        data.timezone !== undefined ||
-        data.preferred_theme !== undefined
-      ) {
-        const userRes = await client.query<UserProfile>(
-          `UPDATE users
-           SET name = COALESCE($1, name),
-               timezone = COALESCE($2, timezone),
-               preferred_theme = COALESCE($3, preferred_theme),
-               updated_at = NOW()
-           WHERE id = $4::uuid
-           RETURNING id, name, email, timezone, preferred_theme, created_at::text, updated_at::text`,
-          [
-            data.name ?? null,
-            data.timezone ?? null,
-            data.preferred_theme ?? null,
-            user.id,
-          ]
-        );
-        updatedUser = userRes.rows[0];
-      }
-
-      if (data.calendar) {
-        const calData = data.calendar;
-        const existingCal = await client.query<{
+    let currentCal:
+      | {
           id: string;
           is_enabled: boolean;
           sync_mode: 'every_entry' | 'daily_summary';
           google_calendar_id: string | null;
           access_token_enc: string | null;
-        }>(
-          'SELECT id, is_enabled, sync_mode, google_calendar_id, access_token_enc FROM calendar_integrations WHERE user_id = $1::uuid LIMIT 1',
-          [user.id]
-        );
+        }
+      | undefined;
 
-        const currentCal = existingCal.rows[0];
+    if (data.calendar) {
+      const existingCal = await query<{
+        id: string;
+        is_enabled: boolean;
+        sync_mode: 'every_entry' | 'daily_summary';
+        google_calendar_id: string | null;
+        access_token_enc: string | null;
+      }>(
+        'SELECT id, is_enabled, sync_mode, google_calendar_id, access_token_enc FROM calendar_integrations WHERE user_id = $1::uuid LIMIT 1',
+        [user.id]
+      );
+      currentCal = existingCal.rows[0];
+    }
+
+    const txResults = await runTransaction((tx: SqlTx) => {
+      const ops = [];
+
+      if (shouldUpdateUser) {
+        ops.push(
+          tx.query(
+            `UPDATE users
+             SET name = COALESCE($1, name),
+                 timezone = COALESCE($2, timezone),
+                 preferred_theme = COALESCE($3, preferred_theme),
+                 updated_at = NOW()
+             WHERE id = $4::uuid
+             RETURNING id, name, email, timezone, preferred_theme, created_at::text, updated_at::text`,
+            [
+              data.name ?? null,
+              data.timezone ?? null,
+              data.preferred_theme ?? null,
+              user.id,
+            ]
+          )
+        );
+      }
+
+      if (data.calendar) {
+        const calData = data.calendar;
         const nextToken = calData.regenerate_token
           ? generateCalendarFeedToken()
           : currentCal?.access_token_enc || generateCalendarFeedToken();
@@ -152,60 +168,58 @@ export async function PATCH(request: NextRequest) {
               : null
             : currentCal?.google_calendar_id ?? null;
 
-        await client.query(
-          `INSERT INTO calendar_integrations (
-             user_id, is_enabled, sync_mode, google_calendar_id, access_token_enc
-           )
-           VALUES ($1::uuid, $2, $3, $4, $5)
-           ON CONFLICT (user_id)
-           DO UPDATE SET
-             is_enabled = EXCLUDED.is_enabled,
-             sync_mode = EXCLUDED.sync_mode,
-             google_calendar_id = EXCLUDED.google_calendar_id,
-             access_token_enc = EXCLUDED.access_token_enc,
-             updated_at = NOW()`,
-          [user.id, nextEnabled, nextSyncMode, nextGoogleCalId, nextToken]
+        ops.push(
+          tx.query(
+            `INSERT INTO calendar_integrations (
+               user_id, is_enabled, sync_mode, google_calendar_id, access_token_enc
+             )
+             VALUES ($1::uuid, $2, $3, $4, $5)
+             ON CONFLICT (user_id)
+             DO UPDATE SET
+               is_enabled = EXCLUDED.is_enabled,
+               sync_mode = EXCLUDED.sync_mode,
+               google_calendar_id = EXCLUDED.google_calendar_id,
+               access_token_enc = EXCLUDED.access_token_enc,
+               updated_at = NOW()`,
+            [user.id, nextEnabled, nextSyncMode, nextGoogleCalId, nextToken]
+          )
         );
       }
 
-      const calRes = await client.query<{
-        id: string;
-        user_id: string;
-        is_enabled: boolean;
-        google_calendar_id: string | null;
-        sync_mode: 'every_entry' | 'daily_summary';
-        access_token_enc: string | null;
-        last_synced_at: string | null;
-        created_at: string;
-        updated_at: string;
-      }>(
-        `SELECT id, user_id, is_enabled, google_calendar_id, sync_mode,
-                access_token_enc, last_synced_at::text, created_at::text, updated_at::text
-         FROM calendar_integrations
-         WHERE user_id = $1::uuid
-         LIMIT 1`,
-        [user.id]
+      ops.push(
+        tx.query(
+          `SELECT id, user_id, is_enabled, google_calendar_id, sync_mode,
+                  access_token_enc, last_synced_at::text, created_at::text, updated_at::text
+           FROM calendar_integrations
+           WHERE user_id = $1::uuid
+           LIMIT 1`,
+          [user.id]
+        )
       );
 
-      const calRow = calRes.rows[0];
-      const calendar: CalendarIntegration | null = calRow
-        ? {
-            id: calRow.id,
-            user_id: calRow.user_id,
-            is_enabled: calRow.is_enabled,
-            google_calendar_id: calRow.google_calendar_id,
-            sync_mode: calRow.sync_mode,
-            feed_token: calRow.access_token_enc,
-            last_synced_at: calRow.last_synced_at,
-            created_at: calRow.created_at,
-            updated_at: calRow.updated_at,
-          }
-        : null;
-
-      return { user: updatedUser, calendar };
+      return ops;
     });
 
-    return NextResponse.json(result);
+    const updatedUser = shouldUpdateUser
+      ? (txResults[0].rows[0] as UserProfile)
+      : user;
+    const calRow = txResults[txResults.length - 1].rows[0] as RawCalRow | undefined;
+
+    const calendar: CalendarIntegration | null = calRow
+      ? {
+          id: calRow.id,
+          user_id: calRow.user_id,
+          is_enabled: calRow.is_enabled,
+          google_calendar_id: calRow.google_calendar_id,
+          sync_mode: calRow.sync_mode,
+          feed_token: calRow.access_token_enc,
+          last_synced_at: calRow.last_synced_at,
+          created_at: calRow.created_at,
+          updated_at: calRow.updated_at,
+        }
+      : null;
+
+    return NextResponse.json({ user: updatedUser, calendar });
   } catch (error) {
     return handleApiError(error, 'Gagal menyimpan pengaturan.');
   }

@@ -44,9 +44,9 @@ export default function RegisterPage() {
           confirmPassword,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error(data.error || 'Gagal membuat akun.');
+        throw new Error(data?.error || 'Gagal membuat akun.');
       }
 
       router.push('/');

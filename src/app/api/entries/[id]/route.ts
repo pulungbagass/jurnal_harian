@@ -2,7 +2,7 @@ import { del } from '@vercel/blob';
 import { NextRequest, NextResponse } from 'next/server';
 import { handleApiError, isValidUuid } from '@/lib/api-error';
 import { getAuthenticatedUser, verifySameOrigin } from '@/lib/auth';
-import { query, withTransaction } from '@/lib/db';
+import { query, runTransaction, type SqlTx } from '@/lib/db';
 import { fetchSingleUserEntry } from '@/lib/entries-query';
 import { getBlobToken } from '@/lib/env';
 import { updateEntrySchema } from '@/lib/validation';
@@ -47,100 +47,115 @@ export async function PATCH(
       }
     }
 
-    const removedBlobUrls = await withTransaction(async (client) => {
-      const existingEntry = await client.query<{ id: string }>(
-        'SELECT id FROM journal_entries WHERE id = $1::uuid AND user_id = $2::uuid LIMIT 1',
+    const existingEntry = await query<{ id: string }>(
+      'SELECT id FROM journal_entries WHERE id = $1::uuid AND user_id = $2::uuid LIMIT 1',
+      [id, user.id]
+    );
+    if (existingEntry.rows.length === 0) {
+      return NextResponse.json(
+        { error: 'Catatan jurnal tidak ditemukan.' },
+        { status: 404 }
+      );
+    }
+
+    if (data.category_id !== undefined && data.category_id !== null) {
+      const catCheck = await query<{ id: string }>(
+        'SELECT id FROM categories WHERE id = $1::uuid AND user_id = $2::uuid LIMIT 1',
+        [data.category_id, user.id]
+      );
+      if (catCheck.rows.length === 0) {
+        return NextResponse.json(
+          { error: 'Kategori yang dipilih tidak ditemukan.' },
+          { status: 400 }
+        );
+      }
+    }
+
+    const setClauses: string[] = ['updated_at = NOW()'];
+    const values: unknown[] = [];
+    let pIdx = 1;
+
+    if (data.category_id !== undefined) {
+      setClauses.push(`category_id = $${pIdx}::uuid`);
+      values.push(data.category_id);
+      pIdx += 1;
+    }
+    if (data.title !== undefined) {
+      setClauses.push(`title = $${pIdx}`);
+      values.push(data.title && data.title.length > 0 ? data.title : null);
+      pIdx += 1;
+    }
+    if (data.subtitle !== undefined) {
+      setClauses.push(`subtitle = $${pIdx}`);
+      values.push(data.subtitle && data.subtitle.length > 0 ? data.subtitle : null);
+      pIdx += 1;
+    }
+    if (data.body !== undefined) {
+      setClauses.push(`body = $${pIdx}`);
+      values.push(data.body);
+      pIdx += 1;
+    }
+    if (data.entry_date !== undefined) {
+      setClauses.push(`entry_date = $${pIdx}::date`);
+      values.push(data.entry_date);
+      pIdx += 1;
+    }
+    if (data.entry_time !== undefined) {
+      setClauses.push(`entry_time = $${pIdx}::time`);
+      values.push(data.entry_time);
+      pIdx += 1;
+    }
+    if (data.time_of_day !== undefined) {
+      setClauses.push(`time_of_day = $${pIdx}`);
+      values.push(data.time_of_day);
+      pIdx += 1;
+    }
+    if (data.is_favorite !== undefined) {
+      setClauses.push(`is_favorite = $${pIdx}`);
+      values.push(data.is_favorite);
+      pIdx += 1;
+    }
+
+    const removedBlobUrls: string[] = [];
+    let existingPhotos: { id: string; blob_url: string; blob_pathname: string }[] = [];
+
+    if (data.photos !== undefined) {
+      const existingPhotosRes = await query<{
+        id: string;
+        blob_url: string;
+        blob_pathname: string;
+      }>(
+        'SELECT id, blob_url, blob_pathname FROM entry_photos WHERE entry_id = $1::uuid AND user_id = $2::uuid',
         [id, user.id]
       );
-      if (existingEntry.rows.length === 0) {
-        throw new Error('NOT_FOUND');
-      }
+      existingPhotos = existingPhotosRes.rows;
+    }
 
-      if (data.category_id !== undefined && data.category_id !== null) {
-        const catCheck = await client.query<{ id: string }>(
-          'SELECT id FROM categories WHERE id = $1::uuid AND user_id = $2::uuid LIMIT 1',
-          [data.category_id, user.id]
-        );
-        if (catCheck.rows.length === 0) {
-          throw new Error('INVALID_CATEGORY');
-        }
-      }
+    await runTransaction((tx: SqlTx) => {
+      const ops = [
+        tx.query(
+          `UPDATE journal_entries
+           SET ${setClauses.join(', ')}
+           WHERE id = $${pIdx}::uuid AND user_id = $${pIdx + 1}::uuid`,
+          [...values, id, user.id]
+        ),
+      ];
 
-      const setClauses: string[] = ['updated_at = NOW()'];
-      const values: unknown[] = [];
-      let pIdx = 1;
-
-      if (data.category_id !== undefined) {
-        setClauses.push(`category_id = $${pIdx}::uuid`);
-        values.push(data.category_id);
-        pIdx += 1;
-      }
-      if (data.title !== undefined) {
-        setClauses.push(`title = $${pIdx}`);
-        values.push(data.title && data.title.length > 0 ? data.title : null);
-        pIdx += 1;
-      }
-      if (data.subtitle !== undefined) {
-        setClauses.push(`subtitle = $${pIdx}`);
-        values.push(data.subtitle && data.subtitle.length > 0 ? data.subtitle : null);
-        pIdx += 1;
-      }
-      if (data.body !== undefined) {
-        setClauses.push(`body = $${pIdx}`);
-        values.push(data.body);
-        pIdx += 1;
-      }
-      if (data.entry_date !== undefined) {
-        setClauses.push(`entry_date = $${pIdx}::date`);
-        values.push(data.entry_date);
-        pIdx += 1;
-      }
-      if (data.entry_time !== undefined) {
-        setClauses.push(`entry_time = $${pIdx}::time`);
-        values.push(data.entry_time);
-        pIdx += 1;
-      }
-      if (data.time_of_day !== undefined) {
-        setClauses.push(`time_of_day = $${pIdx}`);
-        values.push(data.time_of_day);
-        pIdx += 1;
-      }
-      if (data.is_favorite !== undefined) {
-        setClauses.push(`is_favorite = $${pIdx}`);
-        values.push(data.is_favorite);
-        pIdx += 1;
-      }
-
-      await client.query(
-        `UPDATE journal_entries
-         SET ${setClauses.join(', ')}
-         WHERE id = $${pIdx}::uuid AND user_id = $${pIdx + 1}::uuid`,
-        [...values, id, user.id]
-      );
-
-      const urlsToDelete: string[] = [];
       if (data.photos !== undefined) {
-        const existingPhotosRes = await client.query<{
-          id: string;
-          blob_url: string;
-          blob_pathname: string;
-        }>(
-          'SELECT id, blob_url, blob_pathname FROM entry_photos WHERE entry_id = $1::uuid AND user_id = $2::uuid',
-          [id, user.id]
-        );
-
         const incomingPathnames = new Set(data.photos.map((p) => p.blob_pathname));
         const existingByPathname = new Map(
-          existingPhotosRes.rows.map((row) => [row.blob_pathname, row])
+          existingPhotos.map((row) => [row.blob_pathname, row])
         );
 
-        for (const existingPhoto of existingPhotosRes.rows) {
+        for (const existingPhoto of existingPhotos) {
           if (!incomingPathnames.has(existingPhoto.blob_pathname)) {
-            await client.query(
-              'DELETE FROM entry_photos WHERE id = $1::uuid AND user_id = $2::uuid',
-              [existingPhoto.id, user.id]
+            ops.push(
+              tx.query(
+                'DELETE FROM entry_photos WHERE id = $1::uuid AND user_id = $2::uuid',
+                [existingPhoto.id, user.id]
+              )
             );
-            urlsToDelete.push(existingPhoto.blob_url);
+            removedBlobUrls.push(existingPhoto.blob_url);
           }
         }
 
@@ -148,32 +163,36 @@ export async function PATCH(
           const photo = data.photos[i];
           const matched = existingByPathname.get(photo.blob_pathname);
           if (matched) {
-            await client.query(
-              'UPDATE entry_photos SET sort_order = $1 WHERE id = $2::uuid AND user_id = $3::uuid',
-              [i, matched.id, user.id]
+            ops.push(
+              tx.query(
+                'UPDATE entry_photos SET sort_order = $1 WHERE id = $2::uuid AND user_id = $3::uuid',
+                [i, matched.id, user.id]
+              )
             );
           } else {
-            await client.query(
-              `INSERT INTO entry_photos (
-                 entry_id, user_id, blob_url, blob_pathname,
-                 mime_type, file_size_bytes, sort_order
-               )
-               VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`,
-              [
-                id,
-                user.id,
-                photo.blob_url,
-                photo.blob_pathname,
-                photo.mime_type,
-                photo.file_size_bytes,
-                i,
-              ]
+            ops.push(
+              tx.query(
+                `INSERT INTO entry_photos (
+                   entry_id, user_id, blob_url, blob_pathname,
+                   mime_type, file_size_bytes, sort_order
+                 )
+                 VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`,
+                [
+                  id,
+                  user.id,
+                  photo.blob_url,
+                  photo.blob_pathname,
+                  photo.mime_type,
+                  photo.file_size_bytes,
+                  i,
+                ]
+              )
             );
           }
         }
       }
 
-      return urlsToDelete;
+      return ops;
     });
 
     if (removedBlobUrls.length > 0) {
@@ -186,15 +205,6 @@ export async function PATCH(
     const updated = await fetchSingleUserEntry(user.id, id);
     return NextResponse.json({ entry: updated });
   } catch (error) {
-    if (error instanceof Error && error.message === 'NOT_FOUND') {
-      return NextResponse.json({ error: 'Catatan jurnal tidak ditemukan.' }, { status: 404 });
-    }
-    if (error instanceof Error && error.message === 'INVALID_CATEGORY') {
-      return NextResponse.json(
-        { error: 'Kategori yang dipilih tidak ditemukan.' },
-        { status: 400 }
-      );
-    }
     return handleApiError(error, 'Gagal memperbarui catatan jurnal.');
   }
 }
