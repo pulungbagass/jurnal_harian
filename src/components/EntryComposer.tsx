@@ -3,14 +3,24 @@
 import imageCompression from 'browser-image-compression';
 import {
   Camera,
+  ChevronDown,
+  ChevronUp,
   Heart,
   Loader2,
+  MapPin,
   Plus,
+  RotateCcw,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { TimeOfDayIcon } from '@/components/TimeOfDayIcon';
+import {
+  LOCATION_PRESETS,
+  MOOD_META,
+  MOOD_ORDER,
+} from '@/lib/journal-meta';
 import {
   TIME_OF_DAY_META,
   TIME_OF_DAY_ORDER,
@@ -19,6 +29,7 @@ import {
 } from '@/lib/time';
 import type {
   CategoryItem,
+  EntryMood,
   JournalEntryItem,
   PendingPhotoUpload,
   TimeOfDay,
@@ -27,6 +38,8 @@ import type {
 interface EntryComposerProps {
   categories: CategoryItem[];
   timezone: string;
+  userId?: string;
+  draftKey?: string;
   initialEntry?: JournalEntryItem | null;
   defaultDate?: string;
   onSuccess: (entry: JournalEntryItem) => void;
@@ -35,11 +48,29 @@ interface EntryComposerProps {
   compact?: boolean;
 }
 
+interface StoredDraftPayload {
+  entryDate: string;
+  entryTime: string;
+  timeOfDay: TimeOfDay;
+  categoryId: string;
+  mood: EntryMood | null;
+  locationLabel: string;
+  highlight: string;
+  title: string;
+  subtitle: string;
+  body: string;
+  isFavorite: boolean;
+  photos: PendingPhotoUpload[];
+  savedAt: number;
+}
+
 const MAX_PHOTOS = 4;
 
 export function EntryComposer({
   categories,
   timezone,
+  userId,
+  draftKey,
   initialEntry = null,
   defaultDate,
   onSuccess,
@@ -49,6 +80,7 @@ export function EntryComposer({
 }: EntryComposerProps) {
   const isEditing = Boolean(initialEntry);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const storageKey = userId && draftKey ? `jurnal_draft:${userId}:${draftKey}` : null;
 
   const initialClock = getLocalDateAndTime(timezone);
   const [entryDate, setEntryDate] = useState<string>(
@@ -62,6 +94,15 @@ export function EntryComposer({
   );
   const [categoryId, setCategoryId] = useState<string>(
     initialEntry?.category_id ?? ''
+  );
+  const [mood, setMood] = useState<EntryMood | null>(
+    initialEntry?.mood ?? null
+  );
+  const [locationLabel, setLocationLabel] = useState<string>(
+    initialEntry?.location_label ?? ''
+  );
+  const [highlight, setHighlight] = useState<string>(
+    initialEntry?.highlight ?? ''
   );
   const [title, setTitle] = useState<string>(initialEntry?.title ?? '');
   const [subtitle, setSubtitle] = useState<string>(initialEntry?.subtitle ?? '');
@@ -80,6 +121,12 @@ export function EntryComposer({
     })) ?? []
   );
 
+  const [showExtraDetails, setShowExtraDetails] = useState<boolean>(
+    Boolean(initialEntry?.location_label || initialEntry?.highlight)
+  );
+  const [draftReady, setDraftReady] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
+
   // Quick add category inline
   const [showNewCategory, setShowNewCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -91,10 +138,218 @@ export function EntryComposer({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!initialEntry && defaultDate) {
+    if (!initialEntry && defaultDate && !draftRestored) {
       setEntryDate(defaultDate);
     }
-  }, [defaultDate, initialEntry]);
+  }, [defaultDate, draftRestored, initialEntry]);
+
+  // Restore saved local draft on mount
+  useEffect(() => {
+    if (!storageKey) {
+      setDraftReady(true);
+      return;
+    }
+
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<StoredDraftPayload>;
+        const hasContent = Boolean(
+          parsed.body?.trim() ||
+            parsed.title?.trim() ||
+            parsed.subtitle?.trim() ||
+            parsed.locationLabel?.trim() ||
+            parsed.highlight?.trim() ||
+            parsed.mood ||
+            (Array.isArray(parsed.photos) && parsed.photos.length > 0)
+        );
+        if (hasContent) {
+          if (typeof parsed.entryDate === 'string' && parsed.entryDate) {
+            setEntryDate(parsed.entryDate);
+          }
+          if (typeof parsed.entryTime === 'string') {
+            setEntryTime(parsed.entryTime);
+          }
+          if (parsed.timeOfDay) {
+            setTimeOfDay(parsed.timeOfDay);
+          }
+          if (typeof parsed.categoryId === 'string') {
+            setCategoryId(parsed.categoryId);
+          }
+          if (parsed.mood !== undefined) {
+            setMood(parsed.mood ?? null);
+          }
+          if (typeof parsed.locationLabel === 'string') {
+            setLocationLabel(parsed.locationLabel);
+          }
+          if (typeof parsed.highlight === 'string') {
+            setHighlight(parsed.highlight);
+          }
+          if (typeof parsed.title === 'string') {
+            setTitle(parsed.title);
+          }
+          if (typeof parsed.subtitle === 'string') {
+            setSubtitle(parsed.subtitle);
+          }
+          if (typeof parsed.body === 'string') {
+            setBody(parsed.body);
+          }
+          if (typeof parsed.isFavorite === 'boolean') {
+            setIsFavorite(parsed.isFavorite);
+          }
+          if (Array.isArray(parsed.photos)) {
+            setPhotos(parsed.photos);
+          }
+          if (parsed.locationLabel?.trim() || parsed.highlight?.trim()) {
+            setShowExtraDetails(true);
+          }
+          setDraftRestored(true);
+        }
+      }
+    } catch {
+      // Ignore malformed draft payload
+    } finally {
+      setDraftReady(true);
+    }
+  }, [storageKey]);
+
+  // Debounced auto-save draft to localStorage
+  useEffect(() => {
+    if (!storageKey || !draftReady) return;
+
+    const timer = window.setTimeout(() => {
+      const hasContent = Boolean(
+        body.trim() ||
+          title.trim() ||
+          subtitle.trim() ||
+          locationLabel.trim() ||
+          highlight.trim() ||
+          mood ||
+          photos.length > 0
+      );
+
+      try {
+        if (!hasContent) {
+          window.localStorage.removeItem(storageKey);
+          return;
+        }
+
+        if (isEditing && initialEntry) {
+          const unchanged =
+            entryDate === initialEntry.entry_date &&
+            entryTime === (initialEntry.entry_time ?? '') &&
+            timeOfDay === initialEntry.time_of_day &&
+            categoryId === (initialEntry.category_id ?? '') &&
+            mood === (initialEntry.mood ?? null) &&
+            locationLabel === (initialEntry.location_label ?? '') &&
+            highlight === (initialEntry.highlight ?? '') &&
+            title === (initialEntry.title ?? '') &&
+            subtitle === (initialEntry.subtitle ?? '') &&
+            body === initialEntry.body &&
+            isFavorite === initialEntry.is_favorite;
+
+          if (unchanged) {
+            window.localStorage.removeItem(storageKey);
+            return;
+          }
+        }
+
+        const payload: StoredDraftPayload = {
+          entryDate,
+          entryTime,
+          timeOfDay,
+          categoryId,
+          mood,
+          locationLabel,
+          highlight,
+          title,
+          subtitle,
+          body,
+          isFavorite,
+          photos,
+          savedAt: Date.now(),
+        };
+        window.localStorage.setItem(storageKey, JSON.stringify(payload));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    body,
+    categoryId,
+    draftReady,
+    entryDate,
+    entryTime,
+    highlight,
+    initialEntry,
+    isEditing,
+    isFavorite,
+    locationLabel,
+    mood,
+    photos,
+    storageKey,
+    subtitle,
+    timeOfDay,
+    title,
+  ]);
+
+  const clearStoredDraft = () => {
+    if (!storageKey) return;
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleDiscardDraft = () => {
+    clearStoredDraft();
+    setDraftRestored(false);
+    if (isEditing && initialEntry) {
+      setEntryDate(initialEntry.entry_date);
+      setEntryTime(initialEntry.entry_time ?? '');
+      setTimeOfDay(initialEntry.time_of_day);
+      setCategoryId(initialEntry.category_id ?? '');
+      setMood(initialEntry.mood ?? null);
+      setLocationLabel(initialEntry.location_label ?? '');
+      setHighlight(initialEntry.highlight ?? '');
+      setTitle(initialEntry.title ?? '');
+      setSubtitle(initialEntry.subtitle ?? '');
+      setBody(initialEntry.body);
+      setIsFavorite(initialEntry.is_favorite);
+      setPhotos(
+        initialEntry.photos.map((p) => ({
+          id: p.id,
+          blob_url: p.blob_url,
+          blob_pathname: p.blob_pathname,
+          mime_type: p.mime_type as PendingPhotoUpload['mime_type'],
+          file_size_bytes: p.file_size_bytes,
+          sort_order: p.sort_order,
+        }))
+      );
+      setShowExtraDetails(
+        Boolean(initialEntry.location_label || initialEntry.highlight)
+      );
+      return;
+    }
+
+    const freshClock = getLocalDateAndTime(timezone);
+    setEntryDate(defaultDate ?? freshClock.date);
+    setEntryTime(freshClock.time);
+    setTimeOfDay(freshClock.timeOfDay);
+    setCategoryId('');
+    setMood(null);
+    setLocationLabel('');
+    setHighlight('');
+    setTitle('');
+    setSubtitle('');
+    setBody('');
+    setIsFavorite(false);
+    setPhotos([]);
+    setShowExtraDetails(false);
+  };
 
   const handleTimeChange = (nextTime: string) => {
     setEntryTime(nextTime);
@@ -137,7 +392,6 @@ export function EntryComposer({
             { type: compressed.type || 'image/webp' }
           );
         } catch {
-          // Fallback to JPEG compression if WebP encoding fails in browser
           const compressedJpeg = await imageCompression(file, {
             maxSizeMB: 0.3,
             maxWidthOrHeight: 1280,
@@ -195,7 +449,6 @@ export function EntryComposer({
         .map((item, idx) => ({ ...item, sort_order: idx }))
     );
 
-    // If this photo was freshly uploaded (not yet saved in an existing entry), delete immediately from Vercel Blob
     if (!target.id) {
       await fetch('/api/upload', {
         method: 'DELETE',
@@ -254,6 +507,9 @@ export function EntryComposer({
       entry_date: entryDate,
       entry_time: entryTime.trim() ? entryTime.trim() : null,
       time_of_day: timeOfDay,
+      mood,
+      location_label: locationLabel.trim() || null,
+      highlight: highlight.trim() || null,
       is_favorite: isFavorite,
       photos: photos.map((p, idx) => ({ ...p, sort_order: idx })),
     };
@@ -271,13 +527,20 @@ export function EntryComposer({
         throw new Error(data.error || 'Gagal menyimpan catatan jurnal.');
       }
 
+      clearStoredDraft();
+      setDraftRestored(false);
+
       if (!isEditing) {
         const freshClock = getLocalDateAndTime(timezone);
         setTitle('');
         setSubtitle('');
         setBody('');
+        setMood(null);
+        setLocationLabel('');
+        setHighlight('');
         setIsFavorite(false);
         setPhotos([]);
+        setShowExtraDetails(false);
         setEntryTime(freshClock.time);
         setTimeOfDay(freshClock.timeOfDay);
       }
@@ -297,6 +560,20 @@ export function EntryComposer({
       onSubmit={handleSubmit}
       className="rounded-xl border border-stone-200 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#181B1F]"
     >
+      {draftRestored && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+          <span>Draf yang belum sempat tersimpan dipulihkan otomatis.</span>
+          <button
+            type="button"
+            onClick={handleDiscardDraft}
+            className="inline-flex items-center gap-1 font-medium text-amber-800 hover:underline dark:text-amber-300"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>Buang Draf</span>
+          </button>
+        </div>
+      )}
+
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <label className="sr-only" htmlFor="entry-date">
@@ -351,8 +628,8 @@ export function EntryComposer({
         </div>
       </div>
 
-      {/* Category + Quick Add */}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      {/* Category + Quick Add + Favorite */}
+      <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="flex flex-1 min-w-[200px] items-center gap-2">
           <select
             value={categoryId}
@@ -392,6 +669,30 @@ export function EntryComposer({
         </button>
       </div>
 
+      {/* Optional Mood Row */}
+      <div className="mb-4 flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs text-stone-500 dark:text-stone-400">
+          Suasana:
+        </span>
+        {MOOD_ORDER.map((moodKey) => {
+          const active = mood === moodKey;
+          return (
+            <button
+              key={moodKey}
+              type="button"
+              onClick={() => setMood(active ? null : moodKey)}
+              className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                active
+                  ? 'border-[#1E3A5F] bg-[#1E3A5F]/10 text-[#1E3A5F] dark:border-amber-500 dark:bg-amber-500/15 dark:text-amber-300'
+                  : 'border-stone-200 text-stone-600 hover:bg-stone-50 dark:border-stone-700 dark:text-stone-400 dark:hover:bg-stone-800'
+              }`}
+            >
+              {MOOD_META[moodKey].label}
+            </button>
+          );
+        })}
+      </div>
+
       {showNewCategory && (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-stone-200 bg-[#FAF9F6] p-3 dark:border-stone-700 dark:bg-[#111315]">
           <input
@@ -421,7 +722,7 @@ export function EntryComposer({
       )}
 
       {/* Title & Subtitle */}
-      <div className="space-y-2.5 mb-3">
+      <div className="mb-3 space-y-2.5">
         <input
           type="text"
           value={title}
@@ -449,6 +750,87 @@ export function EntryComposer({
         required
         className="w-full resize-y rounded-lg border border-stone-200 bg-[#FAF9F6] p-3.5 text-[15px] leading-relaxed text-stone-800 placeholder:text-stone-400 focus:border-amber-600 focus:outline-none dark:border-stone-700 dark:bg-[#111315] dark:text-stone-100 dark:placeholder:text-stone-500"
       />
+
+      {/* Optional Extra Context Details (Location & Highlight) */}
+      <div className="mt-3">
+        <button
+          type="button"
+          onClick={() => setShowExtraDetails((prev) => !prev)}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-500 transition-colors hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200"
+        >
+          {showExtraDetails ? (
+            <ChevronUp className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5" />
+          )}
+          <span>Lokasi & sorotan momen (opsional)</span>
+          {(locationLabel.trim() || highlight.trim()) && (
+            <span className="text-[#1E3A5F] dark:text-amber-400">· Terisi</span>
+          )}
+        </button>
+
+        {showExtraDetails && (
+          <div className="mt-2.5 space-y-3 rounded-lg border border-stone-200 bg-[#FAF9F6] p-3.5 dark:border-stone-700 dark:bg-[#111315]">
+            <div>
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="entry-location"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-stone-300"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-stone-400" />
+                  <span>Lokasi singkat</span>
+                </label>
+                <div className="flex flex-wrap items-center gap-1">
+                  {LOCATION_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() =>
+                        setLocationLabel(locationLabel === preset ? '' : preset)
+                      }
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        locationLabel === preset
+                          ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900'
+                          : 'bg-white text-stone-600 hover:bg-stone-100 dark:bg-[#181B1F] dark:text-stone-400 dark:hover:bg-stone-800'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                id="entry-location"
+                type="text"
+                value={locationLabel}
+                onChange={(e) => setLocationLabel(e.target.value)}
+                maxLength={80}
+                placeholder="Mis. Rumah, Kafe Sudut, atau Stasiun Gambir"
+                className="h-9 w-full rounded-md border border-stone-200 bg-white px-3 text-sm text-stone-800 placeholder:text-stone-400 focus:border-amber-600 focus:outline-none dark:border-stone-700 dark:bg-[#181B1F] dark:text-stone-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="entry-highlight"
+                className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-stone-300"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Satu kalimat sorotan / hal yang disyukuri</span>
+              </label>
+              <input
+                id="entry-highlight"
+                type="text"
+                value={highlight}
+                onChange={(e) => setHighlight(e.target.value)}
+                maxLength={200}
+                placeholder="Intisari paling berkesan dari momen ini (maks. 200 karakter)"
+                className="h-9 w-full rounded-md border border-stone-200 bg-white px-3 text-sm text-stone-800 placeholder:text-stone-400 focus:border-amber-600 focus:outline-none dark:border-stone-700 dark:bg-[#181B1F] dark:text-stone-100"
+              />
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Photo previews */}
       {photos.length > 0 && (
@@ -486,7 +868,7 @@ export function EntryComposer({
         </p>
       )}
 
-      {/* Footer actions (sticky on mobile keyboard friendly) */}
+      {/* Footer actions */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pt-2">
         <div className="flex items-center gap-2">
           <input
@@ -520,7 +902,10 @@ export function EntryComposer({
           {onCancel && (
             <button
               type="button"
-              onClick={onCancel}
+              onClick={() => {
+                clearStoredDraft();
+                onCancel();
+              }}
               className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-stone-200 px-4 text-sm font-medium text-stone-700 whitespace-nowrap shrink-0 transition-colors hover:bg-stone-100 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
             >
               <X className="h-4 w-4" />

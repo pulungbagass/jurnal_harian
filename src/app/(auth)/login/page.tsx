@@ -1,12 +1,16 @@
 'use client';
 
-import { BookOpen, Loader2 } from 'lucide-react';
+import { BookOpen, CheckCircle2, Clock, Loader2 } from 'lucide-react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useState } from 'react';
 
-export default function LoginPage() {
+function LoginFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const reason = searchParams.get('reason');
+  const recovered = searchParams.get('recovered');
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -58,6 +62,30 @@ export default function LoginPage() {
           Masuk untuk melanjutkan catatan harian dan refleksi pribadi Anda.
         </p>
 
+        {reason === 'timeout' && (
+          <div
+            role="status"
+            className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
+          >
+            <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+            <span>
+              Sesi Anda telah berakhir secara otomatis karena melewati batas waktu tidak aktif. Jika Anda sedang menulis, draf tetap aman di browser ini dan dapat dilanjutkan setelah masuk kembali.
+            </span>
+          </div>
+        )}
+
+        {recovered === '1' && (
+          <div
+            role="status"
+            className="mt-4 flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3.5 py-3 text-xs leading-relaxed text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200"
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+            <span>
+              Password akun berhasil diperbarui. Silakan masuk menggunakan password baru Anda.
+            </span>
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
             <label
@@ -79,12 +107,20 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label
-              htmlFor="password"
-              className="mb-1.5 block text-xs font-medium text-stone-700 dark:text-stone-300"
-            >
-              Password
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label
+                htmlFor="password"
+                className="block text-xs font-medium text-stone-700 dark:text-stone-300"
+              >
+                Password
+              </label>
+              <Link
+                href="/forgot-password"
+                className="text-xs font-medium text-[#1E3A5F] hover:underline dark:text-amber-400"
+              >
+                Lupa password?
+              </Link>
+            </div>
             <input
               id="password"
               type="password"
@@ -116,16 +152,34 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <p className="mt-6 text-center text-sm text-stone-500 dark:text-stone-400">
-          Belum punya akun?{' '}
-          <Link
-            href="/register"
-            className="font-medium text-[#1E3A5F] hover:underline dark:text-amber-400"
-          >
-            Daftar sekarang
-          </Link>
-        </p>
+        <div className="mt-6 space-y-2 text-center text-sm text-stone-500 dark:text-stone-400">
+          <p>
+            Belum punya akun?{' '}
+            <Link
+              href="/register"
+              className="font-medium text-[#1E3A5F] hover:underline dark:text-amber-400"
+            >
+              Daftar sekarang
+            </Link>
+          </p>
+          <p className="text-xs">
+            <Link
+              href="/forgot-password"
+              className="text-stone-500 hover:text-stone-800 hover:underline dark:text-stone-400 dark:hover:text-stone-200"
+            >
+              Pulihkan akun menggunakan kode unik pemulihan
+            </Link>
+          </p>
+        </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginFormContent />
+    </Suspense>
   );
 }

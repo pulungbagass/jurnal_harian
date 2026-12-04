@@ -30,7 +30,19 @@ export async function POST(request: NextRequest) {
 
     const normalizedEmail = parsed.data.email.trim().toLowerCase();
     const res = await query<UserAuthRow>(
-      `SELECT id, name, email, password_hash, timezone, preferred_theme, created_at::text, updated_at::text
+      `SELECT
+         id,
+         name,
+         email,
+         password_hash,
+         timezone,
+         preferred_theme,
+         COALESCE(session_timeout_hours, 4)::int AS session_timeout_hours,
+         (recovery_code_hash IS NOT NULL) AS has_recovery_code,
+         recovery_code_updated_at::text AS recovery_code_updated_at,
+         password_recovered_at::text AS password_recovered_at,
+         created_at::text AS created_at,
+         updated_at::text AS updated_at
        FROM users
        WHERE email = $1
        LIMIT 1`,
@@ -59,6 +71,10 @@ export async function POST(request: NextRequest) {
       email: userRow.email,
       timezone: userRow.timezone,
       preferred_theme: userRow.preferred_theme,
+      session_timeout_hours: userRow.session_timeout_hours,
+      has_recovery_code: userRow.has_recovery_code,
+      recovery_code_updated_at: userRow.recovery_code_updated_at,
+      password_recovered_at: userRow.password_recovered_at,
       created_at: userRow.created_at,
       updated_at: userRow.updated_at,
     };
@@ -66,7 +82,12 @@ export async function POST(request: NextRequest) {
     const response = NextResponse.json({ user }, { status: 200 });
     await createAndAttachSession(
       response,
-      { sub: user.id, email: user.email, name: user.name },
+      {
+        sub: user.id,
+        email: user.email,
+        name: user.name,
+        timeoutHours: user.session_timeout_hours,
+      },
       request
     );
     return response;

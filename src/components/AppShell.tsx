@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { EntryComposer } from '@/components/EntryComposer';
 import type { CategoryItem, JournalEntryItem, UserProfile } from '@/types/journal';
 
@@ -44,6 +44,114 @@ export function AppShell({
   const [quickWriteOpen, setQuickWriteOpen] = useState(false);
   const [localCategories, setLocalCategories] = useState<CategoryItem[]>(categories);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [timeoutWarning, setTimeoutWarning] = useState(false);
+
+  const timeoutHours = Math.min(Math.max(user.session_timeout_hours || 4, 1), 24);
+  const timeoutMs = timeoutHours * 60 * 60 * 1000;
+  const activityStorageKey = `jurnal_last_activity:${user.id}`;
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastRefreshRef = useRef<number>(Date.now());
+  const lastStorageWriteRef = useRef<number>(0);
+  const expiringRef = useRef<boolean>(false);
+
+  const performAutoLogout = useCallback(async () => {
+    if (expiringRef.current) return;
+    expiringRef.current = true;
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Proceed to login even if logout request fails
+    } finally {
+      router.replace('/login?reason=timeout');
+      router.refresh();
+    }
+  }, [router]);
+
+  const refreshServerSession = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/refresh', { method: 'POST' });
+      if (res.status === 401) {
+        await performAutoLogout();
+        return;
+      }
+      if (res.ok) {
+        lastRefreshRef.current = Date.now();
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  }, [performAutoLogout]);
+
+  useEffect(() => {
+    const now = Date.now();
+    lastActivityRef.current = now;
+    lastRefreshRef.current = now;
+    try {
+      window.localStorage.setItem(activityStorageKey, String(now));
+      lastStorageWriteRef.current = now;
+    } catch {
+      // Ignore storage error
+    }
+
+    const markActivity = () => {
+      const ts = Date.now();
+      lastActivityRef.current = ts;
+      setTimeoutWarning(false);
+
+      if (ts - lastStorageWriteRef.current >= 15000) {
+        lastStorageWriteRef.current = ts;
+        try {
+          window.localStorage.setItem(activityStorageKey, String(ts));
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (ts - lastRefreshRef.current >= 10 * 60 * 1000) {
+        lastRefreshRef.current = ts;
+        void refreshServerSession();
+      }
+    };
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === activityStorageKey && event.newValue) {
+        const parsed = Number(event.newValue);
+        if (Number.isFinite(parsed) && parsed > lastActivityRef.current) {
+          lastActivityRef.current = parsed;
+          setTimeoutWarning(false);
+        }
+      }
+    };
+
+    const events: (keyof WindowEventMap)[] = [
+      'pointerdown',
+      'keydown',
+      'scroll',
+      'focus',
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, markActivity, { passive: true });
+    }
+    window.addEventListener('storage', handleStorage);
+
+    const interval = window.setInterval(() => {
+      const idleMs = Date.now() - lastActivityRef.current;
+      if (idleMs >= timeoutMs) {
+        void performAutoLogout();
+        return;
+      }
+      const remainingMs = timeoutMs - idleMs;
+      setTimeoutWarning(remainingMs <= 5 * 60 * 1000);
+    }, 30 * 1000);
+
+    return () => {
+      for (const evt of events) {
+        window.removeEventListener(evt, markActivity);
+      }
+      window.removeEventListener('storage', handleStorage);
+      window.clearInterval(interval);
+    };
+  }, [activityStorageKey, performAutoLogout, refreshServerSession, timeoutMs]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -147,6 +255,27 @@ export function AppShell({
       {/* Main Content Area */}
       <main className="pb-24 md:pb-12 md:pl-[260px]">
         <div className="mx-auto max-w-4xl px-4 py-6 sm:px-8 sm:py-8">
+          {timeoutWarning && (
+            <div
+              role="status"
+              className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200"
+            >
+              <span>
+                Sesi akan berakhir otomatis dalam beberapa menit karena tidak ada aktivitas. Draf tulisan Anda tetap tersimpan di browser ini.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  lastActivityRef.current = Date.now();
+                  setTimeoutWarning(false);
+                  void refreshServerSession();
+                }}
+                className="rounded-md bg-amber-700 px-3 py-1.5 font-medium text-white hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500"
+              >
+                Tetap Masuk
+              </button>
+            </div>
+          )}
           {children}
         </div>
       </main>
@@ -204,6 +333,8 @@ export function AppShell({
             <EntryComposer
               categories={localCategories}
               timezone={user.timezone}
+              userId={user.id}
+              draftKey="quick"
               onCategoryCreated={(cat) => {
                 setLocalCategories((prev) => [...prev, cat]);
                 onCategoryCreated?.(cat);

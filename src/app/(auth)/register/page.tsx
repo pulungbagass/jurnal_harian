@@ -1,6 +1,14 @@
 'use client';
 
-import { BookOpen, Loader2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  BookOpen,
+  Check,
+  Copy,
+  KeyRound,
+  Loader2,
+} from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -13,6 +21,10 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [confirmedSaved, setConfirmedSaved] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,6 +61,12 @@ export default function RegisterPage() {
         throw new Error(data?.error || 'Gagal membuat akun.');
       }
 
+      if (typeof data?.recoveryCode === 'string' && data.recoveryCode.length > 0) {
+        setRecoveryCode(data.recoveryCode);
+        setSubmitting(false);
+        return;
+      }
+
       router.push('/');
       router.refresh();
     } catch (err) {
@@ -58,6 +76,87 @@ export default function RegisterPage() {
       setSubmitting(false);
     }
   };
+
+  const handleCopyCode = async () => {
+    if (!recoveryCode) return;
+    await navigator.clipboard.writeText(recoveryCode);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2500);
+  };
+
+  const handleContinue = () => {
+    if (!confirmedSaved) return;
+    router.push('/');
+    router.refresh();
+  };
+
+  if (recoveryCode) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF9F6] px-4 py-12 dark:bg-[#111315]">
+        <div className="w-full max-w-lg rounded-xl border border-stone-200 bg-white p-6 sm:p-8 dark:border-stone-800 dark:bg-[#181B1F]">
+          <div className="mb-5 flex items-center gap-2.5 text-stone-900 dark:text-stone-100">
+            <KeyRound className="h-6 w-6 text-[#1E3A5F] dark:text-amber-500" />
+            <span className="font-serif text-xl font-bold tracking-tight">
+              Simpan Kode Pemulihan Akun
+            </span>
+          </div>
+
+          <p className="text-sm leading-relaxed text-stone-600 dark:text-stone-300">
+            Akun Anda berhasil dibuat. Catat dan simpan kode unik di bawah ini di tempat yang aman (misalnya pengelola kata sandi atau catatan pribadi offline).
+          </p>
+
+          <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/70 p-4 dark:border-amber-900/50 dark:bg-amber-950/25">
+            <div className="flex items-start gap-2.5 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+              <span>
+                <strong>Penting:</strong> Kode ini hanya ditampilkan <strong>satu kali</strong> saat ini dan tidak dikirim melalui email. Jika suatu saat Anda lupa password, hanya kode ini yang dapat memulihkan akun Anda.
+              </span>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-stone-200 bg-white px-4 py-3 dark:border-stone-700 dark:bg-[#111315]">
+              <code className="font-mono text-base sm:text-lg font-bold tracking-wider text-stone-900 dark:text-stone-100 select-all">
+                {recoveryCode}
+              </code>
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 px-3 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-50 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800"
+              >
+                {copied ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>{copied ? 'Tersalin' : 'Salin Kode'}</span>
+              </button>
+            </div>
+          </div>
+
+          <label className="mt-5 flex cursor-pointer items-start gap-3 rounded-lg border border-stone-200 bg-[#FAF9F6] p-3.5 text-xs leading-relaxed text-stone-700 dark:border-stone-700 dark:bg-[#111315] dark:text-stone-300">
+            <input
+              type="checkbox"
+              checked={confirmedSaved}
+              onChange={(e) => setConfirmedSaved(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[#1E3A5F] dark:accent-amber-600"
+            />
+            <span>
+              Saya sudah mencatat dan menyimpan kode unik pemulihan ini di tempat yang aman.
+            </span>
+          </label>
+
+          <button
+            type="button"
+            disabled={!confirmedSaved}
+            onClick={handleContinue}
+            className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#1E3A5F] px-4 text-sm font-medium text-white transition-colors hover:bg-[#162C49] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-amber-600 dark:hover:bg-amber-500"
+          >
+            <span>Lanjutkan ke Jurnal Harian</span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#FAF9F6] px-4 py-12 dark:bg-[#111315]">

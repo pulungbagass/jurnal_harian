@@ -1,13 +1,18 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/jwt';
 
-const PUBLIC_AUTH_PAGES = ['/login', '/register'];
-const PUBLIC_API_PREFIXES = ['/api/auth/login', '/api/auth/register', '/api/calendar/ics/'];
+const PUBLIC_AUTH_PAGES = ['/login', '/register', '/forgot-password'];
+const PUBLIC_API_PREFIXES = [
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/forgot-password',
+  '/api/auth/logout',
+  '/api/calendar/ics/',
+];
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Allow Next.js internals and static assets
   if (
     pathname.startsWith('/_next') ||
     pathname.startsWith('/favicon') ||
@@ -33,7 +38,8 @@ export async function middleware(request: NextRequest) {
   );
 
   if (isAuthPage) {
-    if (session) {
+    // Allow staying on /register right after registration while user copies their recovery code
+    if (session && pathname !== '/register') {
       return NextResponse.redirect(new URL('/', request.url));
     }
     return NextResponse.next();
@@ -41,13 +47,25 @@ export async function middleware(request: NextRequest) {
 
   if (!session) {
     if (pathname.startsWith('/api/')) {
-      return NextResponse.json(
+      const apiRes = NextResponse.json(
         { error: 'Sesi Anda belum aktif atau telah berakhir. Silakan masuk kembali.' },
         { status: 401 }
       );
+      if (token) {
+        apiRes.cookies.delete(SESSION_COOKIE_NAME);
+      }
+      return apiRes;
     }
+
     const loginUrl = new URL('/login', request.url);
-    return NextResponse.redirect(loginUrl);
+    if (token) {
+      loginUrl.searchParams.set('reason', 'timeout');
+    }
+    const redirectRes = NextResponse.redirect(loginUrl);
+    if (token) {
+      redirectRes.cookies.delete(SESSION_COOKIE_NAME);
+    }
+    return redirectRes;
   }
 
   return NextResponse.next();

@@ -4,6 +4,7 @@ import {
   Heart,
   ImageOff,
   Loader2,
+  MapPin,
   Pencil,
   Trash2,
   X,
@@ -12,6 +13,7 @@ import { useState } from 'react';
 import { EntryComposer } from '@/components/EntryComposer';
 import { PhotoLightbox } from '@/components/PhotoLightbox';
 import { TimeOfDayIcon } from '@/components/TimeOfDayIcon';
+import { MOOD_META } from '@/lib/journal-meta';
 import { TIME_OF_DAY_META, formatShortIndonesianDate } from '@/lib/time';
 import type { CategoryItem, JournalEntryItem } from '@/types/journal';
 
@@ -43,6 +45,7 @@ export function EntryCard({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const todMeta = TIME_OF_DAY_META[entry.time_of_day];
+  const moodLabel = entry.mood ? MOOD_META[entry.mood]?.label : null;
 
   const handleToggleFavorite = async () => {
     if (togglingFav) return;
@@ -138,6 +141,25 @@ export function EntryCard({
                 </span>
               </>
             )}
+
+            {moodLabel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-stone-600 dark:text-stone-300">
+                  {moodLabel}
+                </span>
+              </>
+            )}
+
+            {entry.location_label && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-stone-600 dark:text-stone-300">
+                  <MapPin className="h-3 w-3 shrink-0 text-stone-400" />
+                  <span>{entry.location_label}</span>
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -199,6 +221,16 @@ export function EntryCard({
         >
           {entry.body}
         </p>
+
+        {/* Subtle Highlight */}
+        {entry.highlight && (
+          <p className="mt-3 rounded-lg border border-stone-200 bg-[#FAF9F6] px-3.5 py-2.5 text-sm leading-relaxed text-stone-700 dark:border-stone-800 dark:bg-[#111315] dark:text-stone-300">
+            <span className="font-medium text-stone-900 dark:text-stone-100">
+              Sorotan:{' '}
+            </span>
+            {entry.highlight}
+          </p>
+        )}
 
         {/* Photo gallery */}
         {entry.photos.length > 0 && (
@@ -292,6 +324,8 @@ export function EntryCard({
             <EntryComposer
               categories={categories}
               timezone={timezone}
+              userId={entry.user_id}
+              draftKey={`edit:${entry.id}`}
               initialEntry={entry}
               onCategoryCreated={onCategoryCreated}
               onCancel={() => setEditing(false)}

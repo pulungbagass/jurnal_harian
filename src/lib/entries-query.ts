@@ -1,5 +1,11 @@
 import { query } from '@/lib/db';
-import type { EntryPhotoItem, JournalEntryItem, TimeOfDay } from '@/types/journal';
+import type {
+  EntryMood,
+  EntryPhotoItem,
+  JournalEntryItem,
+  TimeOfDay,
+  WritingStats,
+} from '@/types/journal';
 
 export interface EntryQueryFilters {
   userId: string;
@@ -8,6 +14,7 @@ export interface EntryQueryFilters {
   from?: string;
   to?: string;
   timeOfDay?: TimeOfDay;
+  mood?: EntryMood;
   categoryId?: string;
   favorite?: boolean;
   q?: string;
@@ -29,12 +36,58 @@ interface RawEntryRow {
   entry_date: string;
   entry_time: string | null;
   time_of_day: TimeOfDay;
+  mood: EntryMood | null;
+  location_label: string | null;
+  highlight: string | null;
   is_favorite: boolean;
   google_event_id: string | null;
   created_at: string;
   updated_at: string;
   photos: EntryPhotoItem[] | null;
 }
+
+const ENTRY_SELECT_FIELDS = `
+  e.id,
+  e.user_id,
+  e.category_id,
+  c.name AS category_name,
+  c.slug AS category_slug,
+  c.color_hex AS category_color,
+  e.title,
+  e.subtitle,
+  e.body,
+  TO_CHAR(e.entry_date, 'YYYY-MM-DD') AS entry_date,
+  TO_CHAR(e.entry_time, 'HH24:MI') AS entry_time,
+  e.time_of_day,
+  e.mood,
+  e.location_label,
+  e.highlight,
+  e.is_favorite,
+  e.google_event_id,
+  e.created_at::text AS created_at,
+  e.updated_at::text AS updated_at,
+  COALESCE(
+    (
+      SELECT json_agg(
+        json_build_object(
+          'id', p.id,
+          'entry_id', p.entry_id,
+          'user_id', p.user_id,
+          'blob_url', p.blob_url,
+          'blob_pathname', p.blob_pathname,
+          'mime_type', p.mime_type,
+          'file_size_bytes', p.file_size_bytes,
+          'sort_order', p.sort_order,
+          'created_at', p.created_at::text
+        )
+        ORDER BY p.sort_order ASC, p.created_at ASC
+      )
+      FROM entry_photos p
+      WHERE p.entry_id = e.id AND p.user_id = e.user_id
+    ),
+    '[]'::json
+  ) AS photos
+`;
 
 export async function fetchUserEntries(filters: EntryQueryFilters): Promise<{
   entries: JournalEntryItem[];
@@ -78,6 +131,12 @@ export async function fetchUserEntries(filters: EntryQueryFilters): Promise<{
     idx += 1;
   }
 
+  if (filters.mood) {
+    conditions.push(`e.mood = $${idx}`);
+    params.push(filters.mood);
+    idx += 1;
+  }
+
   if (filters.categoryId) {
     conditions.push(`e.category_id = $${idx}::uuid`);
     params.push(filters.categoryId);
@@ -96,6 +155,8 @@ export async function fetchUserEntries(filters: EntryQueryFilters): Promise<{
         @@ plainto_tsquery('indonesian', $${idx})
         OR COALESCE(e.title, '') ILIKE $${idx + 1}
         OR COALESCE(e.subtitle, '') ILIKE $${idx + 1}
+        OR COALESCE(e.location_label, '') ILIKE $${idx + 1}
+        OR COALESCE(e.highlight, '') ILIKE $${idx + 1}
         OR e.body ILIKE $${idx + 1}
       )`
     );
@@ -131,44 +192,7 @@ export async function fetchUserEntries(filters: EntryQueryFilters): Promise<{
   `;
 
   const dataSql = `
-    SELECT
-      e.id,
-      e.user_id,
-      e.category_id,
-      c.name AS category_name,
-      c.slug AS category_slug,
-      c.color_hex AS category_color,
-      e.title,
-      e.subtitle,
-      e.body,
-      TO_CHAR(e.entry_date, 'YYYY-MM-DD') AS entry_date,
-      TO_CHAR(e.entry_time, 'HH24:MI') AS entry_time,
-      e.time_of_day,
-      e.is_favorite,
-      e.google_event_id,
-      e.created_at::text AS created_at,
-      e.updated_at::text AS updated_at,
-      COALESCE(
-        (
-          SELECT json_agg(
-            json_build_object(
-              'id', p.id,
-              'entry_id', p.entry_id,
-              'user_id', p.user_id,
-              'blob_url', p.blob_url,
-              'blob_pathname', p.blob_pathname,
-              'mime_type', p.mime_type,
-              'file_size_bytes', p.file_size_bytes,
-              'sort_order', p.sort_order,
-              'created_at', p.created_at::text
-            )
-            ORDER BY p.sort_order ASC, p.created_at ASC
-          )
-          FROM entry_photos p
-          WHERE p.entry_id = e.id AND p.user_id = e.user_id
-        ),
-        '[]'::json
-      ) AS photos
+    SELECT ${ENTRY_SELECT_FIELDS}
     FROM journal_entries e
     LEFT JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id
     WHERE ${whereClause}
@@ -200,44 +224,7 @@ export async function fetchSingleUserEntry(
 ): Promise<JournalEntryItem | null> {
   const res = await query<RawEntryRow>(
     `
-    SELECT
-      e.id,
-      e.user_id,
-      e.category_id,
-      c.name AS category_name,
-      c.slug AS category_slug,
-      c.color_hex AS category_color,
-      e.title,
-      e.subtitle,
-      e.body,
-      TO_CHAR(e.entry_date, 'YYYY-MM-DD') AS entry_date,
-      TO_CHAR(e.entry_time, 'HH24:MI') AS entry_time,
-      e.time_of_day,
-      e.is_favorite,
-      e.google_event_id,
-      e.created_at::text AS created_at,
-      e.updated_at::text AS updated_at,
-      COALESCE(
-        (
-          SELECT json_agg(
-            json_build_object(
-              'id', p.id,
-              'entry_id', p.entry_id,
-              'user_id', p.user_id,
-              'blob_url', p.blob_url,
-              'blob_pathname', p.blob_pathname,
-              'mime_type', p.mime_type,
-              'file_size_bytes', p.file_size_bytes,
-              'sort_order', p.sort_order,
-              'created_at', p.created_at::text
-            )
-            ORDER BY p.sort_order ASC, p.created_at ASC
-          )
-          FROM entry_photos p
-          WHERE p.entry_id = e.id AND p.user_id = e.user_id
-        ),
-        '[]'::json
-      ) AS photos
+    SELECT ${ENTRY_SELECT_FIELDS}
     FROM journal_entries e
     LEFT JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id
     WHERE e.id = $1::uuid AND e.user_id = $2::uuid
@@ -252,4 +239,110 @@ export async function fetchSingleUserEntry(
     ...row,
     photos: Array.isArray(row.photos) ? row.photos : [],
   };
+}
+
+export async function fetchOnThisDayEntries(
+  userId: string,
+  todayDate: string
+): Promise<JournalEntryItem[]> {
+  const res = await query<RawEntryRow>(
+    `
+    SELECT ${ENTRY_SELECT_FIELDS}
+    FROM journal_entries e
+    LEFT JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id
+    WHERE e.user_id = $1::uuid
+      AND EXTRACT(MONTH FROM e.entry_date) = EXTRACT(MONTH FROM $2::date)
+      AND EXTRACT(DAY FROM e.entry_date) = EXTRACT(DAY FROM $2::date)
+      AND e.entry_date < $2::date
+    ORDER BY e.entry_date DESC, e.created_at DESC
+    LIMIT 10
+    `,
+    [userId, todayDate]
+  );
+
+  return res.rows.map((row) => ({
+    ...row,
+    photos: Array.isArray(row.photos) ? row.photos : [],
+  }));
+}
+
+function shiftDateString(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const yyyy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export async function fetchWritingStats(
+  userId: string,
+  todayDate: string
+): Promise<WritingStats> {
+  const currentMonthStart = `${todayDate.slice(0, 7)}-01`;
+
+  const [datesRes, countsRes] = await Promise.all([
+    query<{ entry_date: string }>(
+      `SELECT DISTINCT TO_CHAR(entry_date, 'YYYY-MM-DD') AS entry_date
+       FROM journal_entries
+       WHERE user_id = $1::uuid AND entry_date <= $2::date
+       ORDER BY entry_date DESC
+       LIMIT 400`,
+      [userId, todayDate]
+    ),
+    query<{ month_count: number; total_count: number }>(
+      `SELECT
+         COUNT(*) FILTER (
+           WHERE entry_date >= $2::date AND entry_date < ($2::date + INTERVAL '1 month')
+         )::int AS month_count,
+         COUNT(*)::int AS total_count
+       FROM journal_entries
+       WHERE user_id = $1::uuid`,
+      [userId, currentMonthStart]
+    ),
+  ]);
+
+  const dateSet = new Set(datesRes.rows.map((r) => r.entry_date));
+  let streakDays = 0;
+
+  let cursorDate: string | null = null;
+  if (dateSet.has(todayDate)) {
+    cursorDate = todayDate;
+  } else {
+    const yesterday = shiftDateString(todayDate, -1);
+    if (dateSet.has(yesterday)) {
+      cursorDate = yesterday;
+    }
+  }
+
+  while (cursorDate && dateSet.has(cursorDate)) {
+    streakDays += 1;
+    cursorDate = shiftDateString(cursorDate, -1);
+  }
+
+  return {
+    streakDays,
+    monthCount: countsRes.rows[0]?.month_count ?? 0,
+    totalCount: countsRes.rows[0]?.total_count ?? 0,
+  };
+}
+
+export async function fetchAllUserEntriesForExport(
+  userId: string
+): Promise<JournalEntryItem[]> {
+  const res = await query<RawEntryRow>(
+    `
+    SELECT ${ENTRY_SELECT_FIELDS}
+    FROM journal_entries e
+    LEFT JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id
+    WHERE e.user_id = $1::uuid
+    ORDER BY e.entry_date DESC, e.created_at DESC
+    `,
+    [userId]
+  );
+
+  return res.rows.map((row) => ({
+    ...row,
+    photos: Array.isArray(row.photos) ? row.photos : [],
+  }));
 }

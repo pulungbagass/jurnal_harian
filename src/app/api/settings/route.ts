@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { handleApiError } from '@/lib/api-error';
 import {
+  createAndAttachSession,
   generateCalendarFeedToken,
   getAuthenticatedUser,
   verifySameOrigin,
@@ -103,7 +104,8 @@ export async function PATCH(request: NextRequest) {
     const shouldUpdateUser =
       data.name !== undefined ||
       data.timezone !== undefined ||
-      data.preferred_theme !== undefined;
+      data.preferred_theme !== undefined ||
+      data.session_timeout_hours !== undefined;
 
     let currentCal:
       | {
@@ -139,13 +141,22 @@ export async function PATCH(request: NextRequest) {
              SET name = COALESCE($1, name),
                  timezone = COALESCE($2, timezone),
                  preferred_theme = COALESCE($3, preferred_theme),
+                 session_timeout_hours = COALESCE($4, session_timeout_hours),
                  updated_at = NOW()
-             WHERE id = $4::uuid
-             RETURNING id, name, email, timezone, preferred_theme, created_at::text, updated_at::text`,
+             WHERE id = $5::uuid
+             RETURNING
+               id, name, email, timezone, preferred_theme,
+               COALESCE(session_timeout_hours, 4)::int AS session_timeout_hours,
+               (recovery_code_hash IS NOT NULL) AS has_recovery_code,
+               recovery_code_updated_at::text AS recovery_code_updated_at,
+               password_recovered_at::text AS password_recovered_at,
+               created_at::text AS created_at,
+               updated_at::text AS updated_at`,
             [
               data.name ?? null,
               data.timezone ?? null,
               data.preferred_theme ?? null,
+              data.session_timeout_hours ?? null,
               user.id,
             ]
           )
@@ -219,7 +230,21 @@ export async function PATCH(request: NextRequest) {
         }
       : null;
 
-    return NextResponse.json({ user: updatedUser, calendar });
+    const response = NextResponse.json({ user: updatedUser, calendar });
+    if (data.session_timeout_hours !== undefined || data.name !== undefined) {
+      await createAndAttachSession(
+        response,
+        {
+          sub: updatedUser.id,
+          email: updatedUser.email,
+          name: updatedUser.name,
+          timeoutHours: updatedUser.session_timeout_hours,
+        },
+        request
+      );
+    }
+
+    return response;
   } catch (error) {
     return handleApiError(error, 'Gagal menyimpan pengaturan.');
   }

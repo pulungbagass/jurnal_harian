@@ -94,7 +94,46 @@ export const loginSchema = z.object({
   password: z.string().min(1, 'Password wajib diisi.'),
 });
 
+export const forgotPasswordSchema = z
+  .object({
+    email: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .email('Format email tidak valid.')
+      .max(255, 'Email terlalu panjang.'),
+    recoveryCode: z
+      .string()
+      .trim()
+      .min(8, 'Kode unik pemulihan tidak valid.')
+      .max(40, 'Kode unik pemulihan terlalu panjang.'),
+    newPassword: z
+      .string()
+      .min(8, 'Password baru minimal terdiri dari 8 karakter.')
+      .max(128, 'Password baru maksimal 128 karakter.'),
+    confirmNewPassword: z
+      .string()
+      .min(1, 'Konfirmasi password baru wajib diisi.'),
+  })
+  .refine((data) => data.newPassword === data.confirmNewPassword, {
+    message: 'Password baru dan konfirmasi password baru tidak cocok.',
+    path: ['confirmNewPassword'],
+  });
+
+export const regenerateRecoveryCodeSchema = z.object({
+  currentPassword: z.string().min(1, 'Password saat ini wajib diisi untuk konfirmasi.'),
+});
+
 export const timeOfDayEnum = z.enum(['morning', 'afternoon', 'evening', 'night']);
+
+export const moodEnum = z.enum([
+  'tenang',
+  'senang',
+  'fokus',
+  'lelah',
+  'bersyukur',
+  'biasa',
+]);
 
 export const pendingPhotoSchema = z.object({
   id: z.string().uuid().optional(),
@@ -134,6 +173,19 @@ export const createEntrySchema = z.object({
     .nullable()
     .optional(),
   time_of_day: timeOfDayEnum,
+  mood: moodEnum.nullable().optional(),
+  location_label: z
+    .string()
+    .trim()
+    .max(80, 'Label lokasi maksimal 80 karakter.')
+    .nullable()
+    .optional(),
+  highlight: z
+    .string()
+    .trim()
+    .max(200, 'Sorotan momen maksimal 200 karakter.')
+    .nullable()
+    .optional(),
   is_favorite: z.boolean().optional().default(false),
   photos: z.array(pendingPhotoSchema).max(4, 'Maksimal 4 foto per entri.').optional().default([]),
 });
@@ -166,6 +218,19 @@ export const updateEntrySchema = z.object({
     .nullable()
     .optional(),
   time_of_day: timeOfDayEnum.optional(),
+  mood: moodEnum.nullable().optional(),
+  location_label: z
+    .string()
+    .trim()
+    .max(80, 'Label lokasi maksimal 80 karakter.')
+    .nullable()
+    .optional(),
+  highlight: z
+    .string()
+    .trim()
+    .max(200, 'Sorotan momen maksimal 200 karakter.')
+    .nullable()
+    .optional(),
   is_favorite: z.boolean().optional(),
   photos: z.array(pendingPhotoSchema).max(4, 'Maksimal 4 foto per entri.').optional(),
 });
@@ -192,6 +257,12 @@ export const settingsUpdateSchema = z.object({
     .optional(),
   timezone: z.string().trim().min(1).max(64).optional(),
   preferred_theme: z.enum(['light', 'dark', 'system']).optional(),
+  session_timeout_hours: z
+    .number()
+    .int('Batas waktu sesi harus berupa bilangan bulat jam.')
+    .min(1, 'Batas waktu sesi minimal 1 jam.')
+    .max(24, 'Batas waktu sesi maksimal 24 jam.')
+    .optional(),
   calendar: z
     .object({
       is_enabled: z.boolean().optional(),

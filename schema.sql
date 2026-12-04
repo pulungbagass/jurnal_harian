@@ -1,5 +1,6 @@
 -- Jurnal Harian — Neon Serverless PostgreSQL Schema
 -- Jalankan file ini di Neon SQL Editor sebelum menjalankan aplikasi.
+-- Aman dijalankan ulang pada database yang sudah ada (idempoten).
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -9,11 +10,24 @@ CREATE TABLE IF NOT EXISTS users (
   name VARCHAR(100) NOT NULL,
   email VARCHAR(255) NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  recovery_code_hash TEXT NULL,
+  recovery_code_updated_at TIMESTAMPTZ NULL,
+  password_recovered_at TIMESTAMPTZ NULL,
+  session_timeout_hours SMALLINT NOT NULL DEFAULT 4 CHECK (session_timeout_hours BETWEEN 1 AND 24),
   timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Jakarta',
   preferred_theme VARCHAR(20) NOT NULL DEFAULT 'system' CHECK (preferred_theme IN ('light', 'dark', 'system')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS recovery_code_hash TEXT NULL;
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS recovery_code_updated_at TIMESTAMPTZ NULL;
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS password_recovered_at TIMESTAMPTZ NULL;
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS session_timeout_hours SMALLINT NOT NULL DEFAULT 4 CHECK (session_timeout_hours BETWEEN 1 AND 24);
 
 -- 2. Tabel Kategori Jurnal
 CREATE TABLE IF NOT EXISTS categories (
@@ -41,11 +55,21 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   entry_date DATE NOT NULL,
   entry_time TIME NULL,
   time_of_day VARCHAR(16) NOT NULL CHECK (time_of_day IN ('morning', 'afternoon', 'evening', 'night')),
+  mood VARCHAR(24) NULL CHECK (mood IN ('tenang', 'senang', 'fokus', 'lelah', 'bersyukur', 'biasa')),
+  location_label VARCHAR(80) NULL,
+  highlight VARCHAR(200) NULL,
   is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
   google_event_id VARCHAR(255) NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE journal_entries
+  ADD COLUMN IF NOT EXISTS mood VARCHAR(24) NULL CHECK (mood IN ('tenang', 'senang', 'fokus', 'lelah', 'bersyukur', 'biasa'));
+ALTER TABLE journal_entries
+  ADD COLUMN IF NOT EXISTS location_label VARCHAR(80) NULL;
+ALTER TABLE journal_entries
+  ADD COLUMN IF NOT EXISTS highlight VARCHAR(200) NULL;
 
 CREATE INDEX IF NOT EXISTS idx_entries_user_date_created
   ON journal_entries (user_id, entry_date DESC, created_at DESC);
@@ -55,6 +79,10 @@ CREATE INDEX IF NOT EXISTS idx_entries_user_time_of_day
 
 CREATE INDEX IF NOT EXISTS idx_entries_user_category
   ON journal_entries (user_id, category_id, entry_date DESC);
+
+CREATE INDEX IF NOT EXISTS idx_entries_user_mood
+  ON journal_entries (user_id, mood, entry_date DESC)
+  WHERE mood IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_entries_user_favorites
   ON journal_entries (user_id, entry_date DESC)

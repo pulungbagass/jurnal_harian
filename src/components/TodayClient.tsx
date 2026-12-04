@@ -1,6 +1,6 @@
 'use client';
 
-import { BookOpen } from 'lucide-react';
+import { BookOpen, CalendarHeart, Flame } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { EntryCard } from '@/components/EntryCard';
@@ -16,12 +16,15 @@ import type {
   JournalEntryItem,
   TimeOfDay,
   UserProfile,
+  WritingStats,
 } from '@/types/journal';
 
 interface TodayClientProps {
   user: UserProfile;
   initialCategories: CategoryItem[];
   initialEntries: JournalEntryItem[];
+  initialOnThisDayEntries: JournalEntryItem[];
+  initialWritingStats: WritingStats;
   todayDate: string;
 }
 
@@ -29,10 +32,16 @@ export function TodayClient({
   user,
   initialCategories,
   initialEntries,
+  initialOnThisDayEntries,
+  initialWritingStats,
   todayDate,
 }: TodayClientProps) {
   const [categories, setCategories] = useState<CategoryItem[]>(initialCategories);
   const [entries, setEntries] = useState<JournalEntryItem[]>(initialEntries);
+  const [onThisDayEntries, setOnThisDayEntries] = useState<JournalEntryItem[]>(
+    initialOnThisDayEntries
+  );
+  const [stats, setStats] = useState<WritingStats>(initialWritingStats);
 
   const groupedEntries = useMemo(() => {
     const groups = new Map<TimeOfDay, JournalEntryItem[]>();
@@ -55,8 +64,27 @@ export function TodayClient({
   );
 
   const handleCreated = (created: JournalEntryItem) => {
+    const currentMonthPrefix = todayDate.slice(0, 7);
     if (created.entry_date === todayDate) {
+      const hadEntryTodayBefore = entries.some((e) => e.entry_date === todayDate);
       setEntries((prev) => [created, ...prev]);
+      setStats((prev) => ({
+        streakDays: hadEntryTodayBefore
+          ? prev.streakDays
+          : Math.max(1, prev.streakDays + 1),
+        monthCount: created.entry_date.startsWith(currentMonthPrefix)
+          ? prev.monthCount + 1
+          : prev.monthCount,
+        totalCount: prev.totalCount + 1,
+      }));
+    } else {
+      setStats((prev) => ({
+        ...prev,
+        monthCount: created.entry_date.startsWith(currentMonthPrefix)
+          ? prev.monthCount + 1
+          : prev.monthCount,
+        totalCount: prev.totalCount + 1,
+      }));
     }
   };
 
@@ -66,10 +94,19 @@ export function TodayClient({
         .map((item) => (item.id === updated.id ? updated : item))
         .filter((item) => item.entry_date === todayDate)
     );
+    setOnThisDayEntries((prev) =>
+      prev.map((item) => (item.id === updated.id ? updated : item))
+    );
   };
 
   const handleDeleted = (deletedId: string) => {
     setEntries((prev) => prev.filter((item) => item.id !== deletedId));
+    setOnThisDayEntries((prev) => prev.filter((item) => item.id !== deletedId));
+    setStats((prev) => ({
+      ...prev,
+      monthCount: Math.max(0, prev.monthCount - 1),
+      totalCount: Math.max(0, prev.totalCount - 1),
+    }));
   };
 
   return (
@@ -81,18 +118,32 @@ export function TodayClient({
     >
       <div className="space-y-8">
         {/* Page Header */}
-        <header className="border-b border-stone-200 pb-5 dark:border-stone-800">
-          <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
-            Hari Ini ·{' '}
+        <header className="flex flex-wrap items-end justify-between gap-4 border-b border-stone-200 pb-5 dark:border-stone-800">
+          <div>
+            <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
+              Hari Ini ·{' '}
+              <span className="tabular-nums">
+                {todayEntriesCount > 0
+                  ? `${todayEntriesCount} catatan tersimpan`
+                  : 'Belum ada catatan'}
+              </span>
+            </p>
+            <h1 className="mt-1 font-serif text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900 dark:text-stone-100 text-balance">
+              {formatIndonesianDate(todayDate)}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
+            {stats.streakDays > 0 && (
+              <span className="inline-flex items-center gap-1.5 font-medium text-stone-700 dark:text-stone-300 tabular-nums">
+                <Flame className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Rangkaian menulis {stats.streakDays} hari</span>
+              </span>
+            )}
             <span className="tabular-nums">
-              {todayEntriesCount > 0
-                ? `${todayEntriesCount} catatan tersimpan`
-                : 'Belum ada catatan'}
+              Bulan ini: {stats.monthCount} catatan
             </span>
-          </p>
-          <h1 className="mt-1 font-serif text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900 dark:text-stone-100 text-balance">
-            {formatIndonesianDate(todayDate)}
-          </h1>
+          </div>
         </header>
 
         {/* Quick Composer */}
@@ -100,6 +151,8 @@ export function TodayClient({
           <EntryComposer
             categories={categories}
             timezone={user.timezone}
+            userId={user.id}
+            draftKey="today"
             defaultDate={todayDate}
             onSuccess={handleCreated}
             onCategoryCreated={(cat) => setCategories((prev) => [...prev, cat])}
@@ -115,7 +168,7 @@ export function TodayClient({
                 Belum ada catatan untuk hari ini
               </h2>
               <p className="mx-auto mt-1.5 max-w-md text-sm text-stone-500 dark:text-stone-400">
-                Mulai tulis cerita kecil, pikiran yang terlintas, atau momen berkesan hari ini di kolom atas.
+                Mulai tulis cerita kecil, pikiran yang terlintas, atau hal yang patut disyukuri hari ini di kolom atas.
               </p>
             </div>
           ) : (
@@ -161,6 +214,38 @@ export function TodayClient({
             })
           )}
         </section>
+
+        {/* On This Day (Pada Hari Ini Tahun Lalu) — shown only when entries exist */}
+        {onThisDayEntries.length > 0 && (
+          <section
+            aria-label="Pada hari ini di tahun sebelumnya"
+            className="space-y-4 border-t border-stone-200 pt-8 dark:border-stone-800"
+          >
+            <div className="flex items-center gap-2">
+              <CalendarHeart className="h-4 w-4 text-[#1E3A5F] dark:text-amber-400" />
+              <h2 className="font-serif text-lg font-semibold text-stone-900 dark:text-stone-100">
+                Pada Hari Ini di Tahun Sebelumnya
+              </h2>
+            </div>
+
+            <div className="space-y-4">
+              {onThisDayEntries.map((entry) => (
+                <EntryCard
+                  key={entry.id}
+                  entry={entry}
+                  categories={categories}
+                  timezone={user.timezone}
+                  showDate
+                  onUpdated={handleUpdated}
+                  onDeleted={handleDeleted}
+                  onCategoryCreated={(cat) =>
+                    setCategories((prev) => [...prev, cat])
+                  }
+                />
+              ))}
+            </div>
+          </section>
+        )}
       </div>
     </AppShell>
   );

@@ -1,21 +1,27 @@
 'use client';
 
 import {
+  AlertTriangle,
   Check,
   Copy,
   Download,
+  FileJson,
+  FileText,
   Info,
+  KeyRound,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { useTheme } from '@/components/ThemeProvider';
-import { INDONESIAN_TIMEZONES } from '@/lib/time';
+import { SESSION_TIMEOUT_OPTIONS } from '@/lib/journal-meta';
+import { INDONESIAN_TIMEZONES, formatShortIndonesianDate } from '@/lib/time';
 import type {
   CalendarIntegration,
   CategoryItem,
@@ -46,9 +52,27 @@ export function SettingsClient({
   const [preferredTheme, setPreferredTheme] = useState<PreferredTheme>(
     initialUser.preferred_theme
   );
+  const [sessionTimeoutHours, setSessionTimeoutHours] = useState<number>(
+    initialUser.session_timeout_hours || 4
+  );
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
+
+  // Security & Recovery Code
+  const [hasRecoveryCode, setHasRecoveryCode] = useState(
+    initialUser.has_recovery_code
+  );
+  const [recoveryUpdatedAt, setRecoveryUpdatedAt] = useState<string | null>(
+    initialUser.recovery_code_updated_at
+  );
+  const [currentPasswordForRecovery, setCurrentPasswordForRecovery] = useState('');
+  const [generatingRecovery, setGeneratingRecovery] = useState(false);
+  const [generatedRecoveryCode, setGeneratedRecoveryCode] = useState<string | null>(
+    null
+  );
+  const [copiedRecovery, setCopiedRecovery] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
 
   // Categories
   const [categories, setCategories] = useState<CategoryItem[]>(initialCategories);
@@ -91,6 +115,7 @@ export function SettingsClient({
           name: name.trim(),
           timezone,
           preferred_theme: preferredTheme,
+          session_timeout_hours: Number(sessionTimeoutHours),
         }),
       });
       const data = await res.json();
@@ -98,7 +123,7 @@ export function SettingsClient({
         throw new Error(data.error || 'Gagal menyimpan profil.');
       }
       setTheme(preferredTheme);
-      setProfileNotice('Profil dan preferensi tampilan berhasil disimpan.');
+      setProfileNotice('Profil, preferensi tampilan, dan batas waktu sesi berhasil disimpan.');
       router.refresh();
     } catch (err) {
       setProfileError(
@@ -107,6 +132,49 @@ export function SettingsClient({
     } finally {
       setSavingProfile(false);
     }
+  };
+
+  const handleRegenerateRecoveryCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError(null);
+    if (!currentPasswordForRecovery) {
+      setRecoveryError('Masukkan password saat ini terlebih dahulu.');
+      return;
+    }
+
+    setGeneratingRecovery(true);
+    try {
+      const res = await fetch('/api/auth/recovery-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: currentPasswordForRecovery,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'Gagal membuat kode pemulihan baru.');
+      }
+
+      setGeneratedRecoveryCode(data.recoveryCode);
+      setHasRecoveryCode(true);
+      setRecoveryUpdatedAt(data.recovery_code_updated_at ?? null);
+      setCurrentPasswordForRecovery('');
+      setCopiedRecovery(false);
+    } catch (err) {
+      setRecoveryError(
+        err instanceof Error ? err.message : 'Gagal membuat kode pemulihan baru.'
+      );
+    } finally {
+      setGeneratingRecovery(false);
+    }
+  };
+
+  const handleCopyRecovery = async () => {
+    if (!generatedRecoveryCode) return;
+    await navigator.clipboard.writeText(generatedRecoveryCode);
+    setCopiedRecovery(true);
+    setTimeout(() => setCopiedRecovery(false), 2500);
   };
 
   const handleAddCategory = async (e: React.FormEvent) => {
@@ -287,27 +355,33 @@ export function SettingsClient({
 
   return (
     <AppShell
-      user={{ ...initialUser, name, timezone, preferred_theme: preferredTheme }}
+      user={{
+        ...initialUser,
+        name,
+        timezone,
+        preferred_theme: preferredTheme,
+        session_timeout_hours: sessionTimeoutHours,
+      }}
       categories={categories}
       onCategoryCreated={(cat) => setCategories((prev) => [...prev, cat])}
     >
       <div className="space-y-8">
         <header className="border-b border-stone-200 pb-5 dark:border-stone-800">
           <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
-            Akun & Preferensi
+            Akun, Keamanan & Arsip
           </p>
           <h1 className="mt-1 font-serif text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900 dark:text-stone-100">
             Pengaturan
           </h1>
         </header>
 
-        {/* Section 1: Profil & Preferensi */}
+        {/* Section 1: Profil, Preferensi Tampilan & Batas Waktu Sesi */}
         <section className="rounded-xl border border-stone-200 bg-white p-5 sm:p-6 dark:border-stone-800 dark:bg-[#181B1F]">
           <h2 className="font-serif text-lg font-semibold text-stone-900 dark:text-stone-100">
-            Profil & Preferensi Tampilan
+            Profil, Tampilan & Sesi Otomatis
           </h2>
           <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">
-            Atur nama panggilan, zona waktu lokal untuk pencatatan otomatis, dan tema antarmuka.
+            Atur nama panggilan, zona waktu lokal, tema antarmuka, dan batas waktu keluar otomatis saat tidak aktif.
           </p>
 
           <form onSubmit={handleSaveProfile} className="mt-5 space-y-4">
@@ -353,34 +427,60 @@ export function SettingsClient({
               </div>
             </div>
 
-            <div>
-              <span className="mb-1.5 block text-xs font-medium text-stone-700 dark:text-stone-300">
-                Tema Aplikasi
-              </span>
-              <div className="inline-flex items-center gap-1 rounded-lg bg-stone-100 p-1 dark:bg-[#111315]">
-                {(
-                  [
-                    { value: 'light', label: 'Terang (Light)' },
-                    { value: 'dark', label: 'Gelap (Dark)' },
-                    { value: 'system', label: 'Ikuti Sistem' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      setPreferredTheme(opt.value);
-                      setTheme(opt.value);
-                    }}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                      preferredTheme === opt.value
-                        ? 'bg-white text-stone-900 shadow-xs dark:bg-[#23272E] dark:text-stone-100'
-                        : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <span className="mb-1.5 block text-xs font-medium text-stone-700 dark:text-stone-300">
+                  Tema Aplikasi
+                </span>
+                <div className="inline-flex items-center gap-1 rounded-lg bg-stone-100 p-1 dark:bg-[#111315]">
+                  {(
+                    [
+                      { value: 'light', label: 'Terang' },
+                      { value: 'dark', label: 'Gelap' },
+                      { value: 'system', label: 'Sistem' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        setPreferredTheme(opt.value);
+                        setTheme(opt.value);
+                      }}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        preferredTheme === opt.value
+                          ? 'bg-white text-stone-900 shadow-xs dark:bg-[#23272E] dark:text-stone-100'
+                          : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="setting-session-timeout"
+                  className="mb-1.5 block text-xs font-medium text-stone-700 dark:text-stone-300"
+                >
+                  Keluar Otomatis Setelah Tidak Aktif
+                </label>
+                <select
+                  id="setting-session-timeout"
+                  value={sessionTimeoutHours}
+                  onChange={(e) => setSessionTimeoutHours(Number(e.target.value))}
+                  className="h-10 w-full rounded-lg border border-stone-200 bg-[#FAF9F6] px-3 text-sm text-stone-900 focus:border-amber-600 focus:outline-none dark:border-stone-700 dark:bg-[#111315] dark:text-stone-100"
+                >
+                  {SESSION_TIMEOUT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-stone-500 dark:text-stone-400">
+                  Draf yang sedang ditulis tetap tersimpan aman di browser jika sesi berakhir.
+                </p>
               </div>
             </div>
 
@@ -406,7 +506,139 @@ export function SettingsClient({
           </form>
         </section>
 
-        {/* Section 2: Manajemen Kategori */}
+        {/* Section 2: Keamanan & Kode Unik Pemulihan Akun */}
+        <section className="rounded-xl border border-stone-200 bg-white p-5 sm:p-6 dark:border-stone-800 dark:bg-[#181B1F]">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="font-serif text-lg font-semibold text-stone-900 dark:text-stone-100">
+                Keamanan & Kode Pemulihan Akun
+              </h2>
+              <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">
+                Kode unik permanen digunakan untuk memulihkan password akun tanpa email eksternal.
+              </p>
+            </div>
+            <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          </div>
+
+          <div className="mt-4 rounded-lg border border-stone-200 bg-[#FAF9F6] p-3.5 text-xs text-stone-700 dark:border-stone-700 dark:bg-[#111315] dark:text-stone-300">
+            <p className="font-medium text-stone-900 dark:text-stone-100">
+              Status:{' '}
+              {hasRecoveryCode
+                ? 'Kode unik pemulihan aktif'
+                : 'Belum ada kode pemulihan — segera buat di bawah ini'}
+            </p>
+            {recoveryUpdatedAt && (
+              <p className="mt-1 text-stone-500 dark:text-stone-400">
+                Terakhir diperbarui: {formatShortIndonesianDate(recoveryUpdatedAt.slice(0, 10))}
+              </p>
+            )}
+            {initialUser.password_recovered_at && (
+              <p className="mt-1 text-stone-500 dark:text-stone-400">
+                Pemulihan password terakhir:{' '}
+                {formatShortIndonesianDate(initialUser.password_recovered_at.slice(0, 10))}
+              </p>
+            )}
+          </div>
+
+          {generatedRecoveryCode && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/75 p-4 dark:border-amber-900/50 dark:bg-amber-950/25">
+              <div className="flex items-start gap-2 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                <span>
+                  Catat kode pemulihan baru ini sekarang. Kode lama sudah tidak berlaku dan kode ini hanya ditampilkan satu kali.
+                </span>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-white px-3.5 py-2.5 dark:border-stone-700 dark:bg-[#111315]">
+                <code className="font-mono text-sm sm:text-base font-bold tracking-wider text-stone-900 dark:text-stone-100 select-all">
+                  {generatedRecoveryCode}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyRecovery}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-stone-200 px-3 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800"
+                >
+                  {copiedRecovery ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copiedRecovery ? 'Tersalin' : 'Salin'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <form
+            onSubmit={handleRegenerateRecoveryCode}
+            className="mt-4 flex flex-wrap items-end gap-3"
+          >
+            <div className="flex-1 min-w-[220px]">
+              <label
+                htmlFor="confirm-pw-recovery"
+                className="mb-1.5 block text-xs font-medium text-stone-700 dark:text-stone-300"
+              >
+                Konfirmasi Password Saat Ini untuk Membuat Kode Baru
+              </label>
+              <input
+                id="confirm-pw-recovery"
+                type="password"
+                autoComplete="current-password"
+                value={currentPasswordForRecovery}
+                onChange={(e) => setCurrentPasswordForRecovery(e.target.value)}
+                placeholder="Masukkan password akun Anda"
+                className="h-10 w-full rounded-lg border border-stone-200 bg-[#FAF9F6] px-3 text-sm text-stone-900 focus:border-amber-600 focus:outline-none dark:border-stone-700 dark:bg-[#111315] dark:text-stone-100"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={generatingRecovery || !currentPasswordForRecovery}
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-stone-200 bg-white px-4 text-xs font-medium text-stone-800 transition-colors hover:bg-stone-50 disabled:opacity-50 dark:border-stone-700 dark:bg-[#111315] dark:text-stone-200 dark:hover:bg-stone-800"
+            >
+              {generatingRecovery ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <KeyRound className="h-4 w-4" />
+              )}
+              <span>Buat Kode Pemulihan Baru</span>
+            </button>
+          </form>
+
+          {recoveryError && (
+            <p className="mt-2.5 text-xs font-medium text-rose-600 dark:text-rose-400">
+              {recoveryError}
+            </p>
+          )}
+        </section>
+
+        {/* Section 3: Ekspor Arsip Pribadi Lengkap */}
+        <section className="rounded-xl border border-stone-200 bg-white p-5 sm:p-6 dark:border-stone-800 dark:bg-[#181B1F]">
+          <h2 className="font-serif text-lg font-semibold text-stone-900 dark:text-stone-100">
+            Ekspor Arsip Pribadi Lengkap
+          </h2>
+          <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">
+            Unduh seluruh catatan jurnal Anda beserta tanggal, suasana, lokasi, sorotan momen, dan tautan foto sebagai cadangan pribadi offline.
+          </p>
+
+          <div className="mt-4 flex flex-wrap gap-3">
+            <a
+              href="/api/export?format=json"
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-stone-200 bg-[#FAF9F6] px-4 text-xs font-medium text-stone-800 transition-colors hover:bg-stone-100 dark:border-stone-700 dark:bg-[#111315] dark:text-stone-200 dark:hover:bg-stone-800"
+            >
+              <FileJson className="h-4 w-4 text-[#1E3A5F] dark:text-amber-400" />
+              <span>Unduh Arsip JSON</span>
+            </a>
+
+            <a
+              href="/api/export?format=markdown"
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-stone-200 bg-[#FAF9F6] px-4 text-xs font-medium text-stone-800 transition-colors hover:bg-stone-100 dark:border-stone-700 dark:bg-[#111315] dark:text-stone-200 dark:hover:bg-stone-800"
+            >
+              <FileText className="h-4 w-4 text-[#1E3A5F] dark:text-amber-400" />
+              <span>Unduh Arsip Markdown (.md)</span>
+            </a>
+          </div>
+        </section>
+
+        {/* Section 4: Manajemen Kategori */}
         <section className="rounded-xl border border-stone-200 bg-white p-5 sm:p-6 dark:border-stone-800 dark:bg-[#181B1F]">
           <h2 className="font-serif text-lg font-semibold text-stone-900 dark:text-stone-100">
             Manajemen Kategori
@@ -529,7 +761,7 @@ export function SettingsClient({
           </ul>
         </section>
 
-        {/* Section 3: Sinkronisasi & Ekspor Kalender (.ics / Google Calendar) */}
+        {/* Section 5: Sinkronisasi & Ekspor Kalender (.ics / Google Calendar) */}
         <section className="rounded-xl border border-stone-200 bg-white p-5 sm:p-6 dark:border-stone-800 dark:bg-[#181B1F]">
           <h2 className="font-serif text-lg font-semibold text-stone-900 dark:text-stone-100">
             Sinkronisasi & Ekspor Kalender (.ics / Google Calendar)

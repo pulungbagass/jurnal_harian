@@ -1,5 +1,13 @@
 export type TimeOfDay = 'morning' | 'afternoon' | 'evening' | 'night';
 
+export type EntryMood =
+  | 'tenang'
+  | 'senang'
+  | 'fokus'
+  | 'lelah'
+  | 'bersyukur'
+  | 'biasa';
+
 export type PreferredTheme = 'light' | 'dark' | 'system';
 
 export type SyncMode = 'every_entry' | 'daily_summary';
@@ -10,6 +18,10 @@ export interface UserProfile {
   email: string;
   timezone: string;
   preferred_theme: PreferredTheme;
+  session_timeout_hours: number;
+  has_recovery_code: boolean;
+  recovery_code_updated_at: string | null;
+  password_recovered_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -58,11 +70,20 @@ export interface JournalEntryItem {
   entry_date: string; // YYYY-MM-DD
   entry_time: string | null; // HH:MM
   time_of_day: TimeOfDay;
+  mood: EntryMood | null;
+  location_label: string | null;
+  highlight: string | null;
   is_favorite: boolean;
   google_event_id: string | null;
   created_at: string;
   updated_at: string;
   photos: EntryPhotoItem[];
+}
+
+export interface WritingStats {
+  streakDays: number;
+  monthCount: number;
+  totalCount: number;
 }
 
 export interface CalendarIntegration {

@@ -4,11 +4,13 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   ExternalLink,
   MapPin,
   Plus,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { EntryCard } from '@/components/EntryCard';
@@ -37,7 +39,6 @@ const WEEKDAYS_ID = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
 function buildMonthGrid(year: number, monthIndex0: number): (string | null)[] {
   const firstDay = new Date(Date.UTC(year, monthIndex0, 1));
   const daysInMonth = new Date(Date.UTC(year, monthIndex0 + 1, 0)).getUTCDate();
-  // Convert Sunday=0..Saturday=6 to Monday=0..Sunday=6
   const startOffset = (firstDay.getUTCDay() + 6) % 7;
 
   const cells: (string | null)[] = [];
@@ -71,6 +72,7 @@ export function CalendarClient({
 
   const [externalEvents, setExternalEvents] = useState<ExternalCalendarEvent[]>([]);
   const [externalConfigured, setExternalConfigured] = useState(false);
+  const [externalLoading, setExternalLoading] = useState(true);
   const [externalError, setExternalError] = useState<string | null>(null);
 
   const [showComposerForDate, setShowComposerForDate] = useState(false);
@@ -119,6 +121,7 @@ export function CalendarClient({
   }, []);
 
   useEffect(() => {
+    setExternalLoading(true);
     fetch('/api/calendar/external')
       .then((res) => res.json())
       .then((data) => {
@@ -130,7 +133,10 @@ export function CalendarClient({
           setExternalError(data.error);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        setExternalLoading(false);
+      });
   }, []);
 
   const navigateMonth = (delta: number) => {
@@ -300,7 +306,7 @@ export function CalendarClient({
               </h2>
               <p className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
                 {selectedDayEntries.length} catatan jurnal
-                {selectedDayExternal.length > 0
+                {externalConfigured
                   ? ` · ${selectedDayExternal.length} agenda kalender eksternal`
                   : ''}
               </p>
@@ -331,6 +337,8 @@ export function CalendarClient({
             <EntryComposer
               categories={categories}
               timezone={user.timezone}
+              userId={user.id}
+              draftKey={`calendar:${selectedDate}`}
               defaultDate={selectedDate}
               compact
               onCategoryCreated={(cat) => setCategories((prev) => [...prev, cat])}
@@ -344,84 +352,140 @@ export function CalendarClient({
             />
           )}
 
-          {/* External Google Calendar .ics Events on Selected Date */}
           {externalError && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
               Sinkronisasi kalender eksternal: {externalError}
             </p>
           )}
 
-          {externalConfigured && selectedDayExternal.length > 0 && (
-            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/20">
-              <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>Agenda Kalender Eksternal</span>
-              </div>
-              <ul className="space-y-2">
-                {selectedDayExternal.map((ev) => (
-                  <li
-                    key={ev.uid}
-                    className="flex flex-wrap items-baseline justify-between gap-2 text-sm text-stone-800 dark:text-stone-200"
-                  >
-                    <div>
-                      <span className="font-medium">{ev.summary}</span>
-                      {ev.location && (
-                        <span className="ml-2 inline-flex items-center gap-1 text-xs text-stone-500 dark:text-stone-400">
-                          <MapPin className="h-3 w-3" />
-                          {ev.location}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
-                      {ev.isAllDay
-                        ? 'Sepanjang hari'
-                        : ev.startTime
-                          ? ev.endTime
-                            ? `${ev.startTime} – ${ev.endTime}`
-                            : ev.startTime
-                          : ''}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+          <div
+            className={
+              externalConfigured
+                ? 'grid gap-6 lg:grid-cols-12 lg:items-start'
+                : 'space-y-4'
+            }
+          >
+            {/* Journal Entries Column */}
+            <div className={externalConfigured ? 'lg:col-span-7 space-y-4' : 'space-y-4'}>
+              {selectedDayEntries.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 px-6 py-10 text-center dark:border-stone-700 dark:bg-[#181B1F]/60">
+                  <CalendarDays className="mx-auto h-7 w-7 text-stone-400 dark:text-stone-500" />
+                  <p className="mt-2.5 text-sm font-medium text-stone-700 dark:text-stone-300">
+                    Tidak ada catatan jurnal pada tanggal ini
+                  </p>
+                  <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+                    Klik tombol &ldquo;Tulis di Tanggal Ini&rdquo; jika ingin menambahkan catatan kenangan untuk tanggal tersebut.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {selectedDayEntries.map((entry) => (
+                    <EntryCard
+                      key={entry.id}
+                      entry={entry}
+                      categories={categories}
+                      timezone={user.timezone}
+                      showDate={false}
+                      onUpdated={(updated) =>
+                        setMonthEntries((prev) =>
+                          prev.map((item) =>
+                            item.id === updated.id ? updated : item
+                          )
+                        )
+                      }
+                      onDeleted={(deletedId) =>
+                        setMonthEntries((prev) =>
+                          prev.filter((item) => item.id !== deletedId)
+                        )
+                      }
+                      onCategoryCreated={(cat) =>
+                        setCategories((prev) => [...prev, cat])
+                      }
+                    />
+                  ))}
+                </div>
+              )}
             </div>
-          )}
 
-          {selectedDayEntries.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 px-6 py-10 text-center dark:border-stone-700 dark:bg-[#181B1F]/60">
-              <CalendarDays className="mx-auto h-7 w-7 text-stone-400 dark:text-stone-500" />
-              <p className="mt-2.5 text-sm font-medium text-stone-700 dark:text-stone-300">
-                Tidak ada catatan jurnal pada tanggal ini
-              </p>
-              <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-                Klik tombol &ldquo;Tulis di Tanggal Ini&rdquo; jika ingin menambahkan catatan kenangan untuk tanggal tersebut.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {selectedDayEntries.map((entry) => (
-                <EntryCard
-                  key={entry.id}
-                  entry={entry}
-                  categories={categories}
-                  timezone={user.timezone}
-                  showDate={false}
-                  onUpdated={(updated) =>
-                    setMonthEntries((prev) =>
-                      prev.map((item) => (item.id === updated.id ? updated : item))
-                    )
-                  }
-                  onDeleted={(deletedId) =>
-                    setMonthEntries((prev) =>
-                      prev.filter((item) => item.id !== deletedId)
-                    )
-                  }
-                  onCategoryCreated={(cat) =>
-                    setCategories((prev) => [...prev, cat])
-                  }
-                />
-              ))}
-            </div>
+            {/* External Google Calendar .ics Agendas Column */}
+            {externalConfigured && (
+              <aside
+                aria-label="Agenda kalender eksternal"
+                className="lg:col-span-5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 sm:p-5 dark:border-emerald-900/50 dark:bg-emerald-950/15"
+              >
+                <div className="mb-3 flex items-center justify-between gap-2 border-b border-emerald-200/70 pb-2.5 dark:border-emerald-900/40">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900 dark:text-emerald-300">
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Agenda Kalender Eksternal</span>
+                  </div>
+                  <Link
+                    href="/settings"
+                    className="text-[11px] font-medium text-emerald-800 hover:underline dark:text-emerald-400"
+                  >
+                    Kelola
+                  </Link>
+                </div>
+
+                {selectedDayExternal.length === 0 ? (
+                  <p className="py-4 text-xs leading-relaxed text-stone-600 dark:text-stone-400">
+                    Tidak ada agenda dari kalender eksternal pada tanggal ini.
+                  </p>
+                ) : (
+                  <ul className="space-y-3">
+                    {selectedDayExternal.map((ev) => (
+                      <li
+                        key={ev.uid}
+                        className="rounded-lg border border-emerald-200/70 bg-white/90 p-3 dark:border-emerald-900/40 dark:bg-[#181B1F]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                            {ev.summary}
+                          </h3>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-emerald-800 shrink-0 dark:text-emerald-300">
+                            <Clock className="h-3 w-3" />
+                            <span>
+                              {ev.isAllDay
+                                ? 'Sepanjang hari'
+                                : ev.startTime
+                                  ? ev.endTime
+                                    ? `${ev.startTime} – ${ev.endTime}`
+                                    : ev.startTime
+                                  : '-'}
+                            </span>
+                          </span>
+                        </div>
+
+                        {ev.location && (
+                          <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-stone-600 dark:text-stone-300">
+                            <MapPin className="h-3 w-3 shrink-0 text-stone-400" />
+                            <span>{ev.location}</span>
+                          </p>
+                        )}
+
+                        {ev.description && (
+                          <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-stone-600 dark:text-stone-400">
+                            {ev.description}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </aside>
+            )}
+          </div>
+
+          {!externalLoading && !externalConfigured && !externalError && (
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              Ingin melihat agenda Google Calendar di tanggal ini?{' '}
+              <Link
+                href="/settings"
+                className="font-medium text-[#1E3A5F] hover:underline dark:text-amber-400"
+              >
+                Tautkan alamat .ics eksternal di Pengaturan
+              </Link>
+              .
+            </p>
           )}
         </section>
       </div>

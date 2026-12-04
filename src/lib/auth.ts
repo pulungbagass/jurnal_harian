@@ -5,11 +5,14 @@ import type { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import {
   SESSION_COOKIE_NAME,
+  clampSessionTimeoutHours,
   signSessionToken,
   verifySessionToken,
   type SessionPayload,
 } from '@/lib/jwt';
 import type { UserProfile } from '@/types/journal';
+
+const RECOVERY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, 12);
@@ -19,6 +22,21 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   return bcrypt.compare(password, hash);
 }
 
+export function generateRecoveryCode(): string {
+  const segment = () => {
+    let out = '';
+    for (let i = 0; i < 4; i += 1) {
+      out += RECOVERY_CODE_ALPHABET[crypto.randomInt(0, RECOVERY_CODE_ALPHABET.length)];
+    }
+    return out;
+  };
+  return `JH-${segment()}-${segment()}-${segment()}-${segment()}`;
+}
+
+export function normalizeRecoveryCode(rawCode: string): string {
+  return rawCode.replace(/\s+/g, '').trim().toUpperCase();
+}
+
 export function generateCalendarFeedToken(): string {
   return crypto.randomBytes(24).toString('hex');
 }
@@ -26,6 +44,7 @@ export function generateCalendarFeedToken(): string {
 export function attachSessionCookie(
   response: NextResponse,
   token: string,
+  timeoutHours: number,
   request?: NextRequest
 ): void {
   const forwardedProto = request?.headers.get('x-forwarded-proto');
@@ -34,12 +53,14 @@ export function attachSessionCookie(
     forwardedProto === 'https' ||
     request?.nextUrl.protocol === 'https:';
 
+  const safeHours = clampSessionTimeoutHours(timeoutHours);
+
   response.cookies.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     secure: isHttps,
     sameSite: 'lax',
     path: '/',
-    maxAge: 60 * 60 * 24 * 7, // 7 days
+    maxAge: safeHours * 60 * 60,
   });
 }
 
@@ -64,8 +85,12 @@ export async function createAndAttachSession(
   payload: SessionPayload,
   request?: NextRequest
 ): Promise<void> {
-  const token = await signSessionToken(payload);
-  attachSessionCookie(response, token, request);
+  const safeHours = clampSessionTimeoutHours(payload.timeoutHours);
+  const token = await signSessionToken({
+    ...payload,
+    timeoutHours: safeHours,
+  });
+  attachSessionCookie(response, token, safeHours, request);
 }
 
 export async function getSessionFromCookies(): Promise<SessionPayload | null> {
@@ -80,7 +105,18 @@ export async function getAuthenticatedUser(): Promise<UserProfile | null> {
   if (!session) return null;
 
   const result = await query<UserProfile>(
-    `SELECT id, name, email, timezone, preferred_theme, created_at::text, updated_at::text
+    `SELECT
+       id,
+       name,
+       email,
+       timezone,
+       preferred_theme,
+       COALESCE(session_timeout_hours, 4)::int AS session_timeout_hours,
+       (recovery_code_hash IS NOT NULL) AS has_recovery_code,
+       recovery_code_updated_at::text AS recovery_code_updated_at,
+       password_recovered_at::text AS password_recovered_at,
+       created_at::text AS created_at,
+       updated_at::text AS updated_at
      FROM users
      WHERE id = $1
      LIMIT 1`,

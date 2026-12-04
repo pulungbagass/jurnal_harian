@@ -4,7 +4,7 @@ import { handleApiError, isValidUuid } from '@/lib/api-error';
 import { getAuthenticatedUser, verifySameOrigin } from '@/lib/auth';
 import { query, runTransaction } from '@/lib/db';
 import { fetchSingleUserEntry, fetchUserEntries } from '@/lib/entries-query';
-import { createEntrySchema, timeOfDayEnum } from '@/lib/validation';
+import { createEntrySchema, moodEnum, timeOfDayEnum } from '@/lib/validation';
 
 export async function GET(request: NextRequest) {
   try {
@@ -21,6 +21,10 @@ export async function GET(request: NextRequest) {
     const rawTod = sp.get('time_of_day');
     const todParsed = rawTod ? timeOfDayEnum.safeParse(rawTod) : null;
     const timeOfDay = todParsed?.success ? todParsed.data : undefined;
+
+    const rawMood = sp.get('mood');
+    const moodParsed = rawMood ? moodEnum.safeParse(rawMood) : null;
+    const mood = moodParsed?.success ? moodParsed.data : undefined;
 
     const rawCategory = sp.get('category_id');
     const categoryId = rawCategory && isValidUuid(rawCategory) ? rawCategory : undefined;
@@ -39,6 +43,7 @@ export async function GET(request: NextRequest) {
       from,
       to,
       timeOfDay,
+      mood,
       categoryId,
       favorite,
       q,
@@ -102,9 +107,9 @@ export async function POST(request: NextRequest) {
       tx.query(
         `INSERT INTO journal_entries (
            id, user_id, category_id, title, subtitle, body,
-           entry_date, entry_time, time_of_day, is_favorite
+           entry_date, entry_time, time_of_day, mood, location_label, highlight, is_favorite
          )
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::date, $8::time, $9, $10)`,
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::date, $8::time, $9, $10, $11, $12, $13)`,
         [
           entryId,
           user.id,
@@ -115,6 +120,9 @@ export async function POST(request: NextRequest) {
           data.entry_date,
           data.entry_time ?? null,
           data.time_of_day,
+          data.mood ?? null,
+          data.location_label && data.location_label.length > 0 ? data.location_label : null,
+          data.highlight && data.highlight.length > 0 ? data.highlight : null,
           data.is_favorite ?? false,
         ]
       ),

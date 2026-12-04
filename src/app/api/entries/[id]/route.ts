@@ -110,6 +110,25 @@ export async function PATCH(
       values.push(data.time_of_day);
       pIdx += 1;
     }
+    if (data.mood !== undefined) {
+      setClauses.push(`mood = $${pIdx}`);
+      values.push(data.mood);
+      pIdx += 1;
+    }
+    if (data.location_label !== undefined) {
+      setClauses.push(`location_label = $${pIdx}`);
+      values.push(
+        data.location_label && data.location_label.length > 0 ? data.location_label : null
+      );
+      pIdx += 1;
+    }
+    if (data.highlight !== undefined) {
+      setClauses.push(`highlight = $${pIdx}`);
+      values.push(
+        data.highlight && data.highlight.length > 0 ? data.highlight : null
+      );
+      pIdx += 1;
+    }
     if (data.is_favorite !== undefined) {
       setClauses.push(`is_favorite = $${pIdx}`);
       values.push(data.is_favorite);

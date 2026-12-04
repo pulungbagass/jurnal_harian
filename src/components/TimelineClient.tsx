@@ -4,9 +4,11 @@ import { Clock, Loader2, RotateCcw, Search } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { EntryCard } from '@/components/EntryCard';
+import { MOOD_META, MOOD_ORDER } from '@/lib/journal-meta';
 import { TIME_OF_DAY_META, TIME_OF_DAY_ORDER } from '@/lib/time';
 import type {
   CategoryItem,
+  EntryMood,
   JournalEntryItem,
   TimeOfDay,
   UserProfile,
@@ -36,6 +38,7 @@ export function TimelineClient({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTimeOfDay, setSelectedTimeOfDay] = useState<TimeOfDay | ''>('');
   const [selectedCategory, setSelectedCategory] = useState('');
+  const [selectedMood, setSelectedMood] = useState<EntryMood | ''>('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
@@ -47,6 +50,7 @@ export function TimelineClient({
     searchQuery.trim() ||
       selectedTimeOfDay ||
       selectedCategory ||
+      selectedMood ||
       dateFrom ||
       dateTo
   );
@@ -67,6 +71,7 @@ export function TimelineClient({
         if (searchQuery.trim()) params.set('q', searchQuery.trim());
         if (selectedTimeOfDay) params.set('time_of_day', selectedTimeOfDay);
         if (selectedCategory) params.set('category_id', selectedCategory);
+        if (selectedMood) params.set('mood', selectedMood);
         if (dateFrom) params.set('from', dateFrom);
         if (dateTo) params.set('to', dateTo);
 
@@ -87,7 +92,14 @@ export function TimelineClient({
         setLoadingMore(false);
       }
     },
-    [dateFrom, dateTo, searchQuery, selectedCategory, selectedTimeOfDay]
+    [
+      dateFrom,
+      dateTo,
+      searchQuery,
+      selectedCategory,
+      selectedMood,
+      selectedTimeOfDay,
+    ]
   );
 
   useEffect(() => {
@@ -101,6 +113,7 @@ export function TimelineClient({
     setSearchQuery('');
     setSelectedTimeOfDay('');
     setSelectedCategory('');
+    setSelectedMood('');
     setDateFrom('');
     setDateTo('');
   };
@@ -137,7 +150,7 @@ export function TimelineClient({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari judul, ringkasan, atau isi catatan..."
+              placeholder="Cari judul, ringkasan, lokasi, sorotan, atau isi catatan..."
               aria-label="Cari catatan jurnal"
               className="h-10 w-full rounded-lg border border-stone-200 bg-[#FAF9F6] pr-4 pl-10 text-sm text-stone-900 placeholder:text-stone-400 focus:border-amber-600 focus:outline-none dark:border-stone-700 dark:bg-[#111315] dark:text-stone-100"
             />
@@ -188,6 +201,20 @@ export function TimelineClient({
                 {categories.map((cat) => (
                   <option key={cat.id} value={cat.id}>
                     {cat.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={selectedMood}
+                onChange={(e) => setSelectedMood(e.target.value as EntryMood | '')}
+                aria-label="Filter suasana hati"
+                className="h-9 rounded-lg border border-stone-200 bg-[#FAF9F6] px-3 text-xs font-medium text-stone-700 focus:border-amber-600 focus:outline-none dark:border-stone-700 dark:bg-[#111315] dark:text-stone-200"
+              >
+                <option value="">Semua Suasana</option>
+                {MOOD_ORDER.map((moodKey) => (
+                  <option key={moodKey} value={moodKey}>
+                    {MOOD_META[moodKey].label}
                   </option>
                 ))}
               </select>
@@ -248,7 +275,7 @@ export function TimelineClient({
             </h2>
             <p className="mx-auto mt-1.5 max-w-md text-sm text-stone-500 dark:text-stone-400">
               {hasActiveFilters
-                ? 'Coba ubah kata kunci pencarian, rentang tanggal, atau filter waktu Anda.'
+                ? 'Coba ubah kata kunci pencarian, rentang tanggal, suasana, atau filter waktu Anda.'
                 : 'Setiap catatan yang Anda tulis di halaman Hari Ini akan tersusun rapi di sini berdasarkan tanggal.'}
             </p>
           </div>
