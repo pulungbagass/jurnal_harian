@@ -13,9 +13,11 @@ CREATE TABLE IF NOT EXISTS users (
   recovery_code_hash TEXT NULL,
   recovery_code_updated_at TIMESTAMPTZ NULL,
   password_recovered_at TIMESTAMPTZ NULL,
-  session_timeout_hours SMALLINT NOT NULL DEFAULT 4 CHECK (session_timeout_hours BETWEEN 1 AND 24),
+  session_timeout_hours SMALLINT NOT NULL DEFAULT 4
+    CONSTRAINT chk_users_session_timeout_hours CHECK (session_timeout_hours BETWEEN 1 AND 24),
   timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Jakarta',
-  preferred_theme VARCHAR(20) NOT NULL DEFAULT 'system' CHECK (preferred_theme IN ('light', 'dark', 'system')),
+  preferred_theme VARCHAR(20) NOT NULL DEFAULT 'system'
+    CHECK (preferred_theme IN ('light', 'dark', 'system')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -27,7 +29,48 @@ ALTER TABLE users
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS password_recovered_at TIMESTAMPTZ NULL;
 ALTER TABLE users
-  ADD COLUMN IF NOT EXISTS session_timeout_hours SMALLINT NOT NULL DEFAULT 4 CHECK (session_timeout_hours BETWEEN 1 AND 24);
+  ADD COLUMN IF NOT EXISTS session_timeout_hours SMALLINT NOT NULL DEFAULT 4;
+
+-- Migrasi aman duplikat kolom timeout (auto_logout_hours -> session_timeout_hours)
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'users'
+      AND column_name = 'auto_logout_hours'
+  ) THEN
+    EXECUTE $sql$
+      UPDATE users
+      SET session_timeout_hours = auto_logout_hours
+      WHERE auto_logout_hours BETWEEN 1 AND 24
+        AND (session_timeout_hours IS NULL OR session_timeout_hours = 4)
+    $sql$;
+
+    ALTER TABLE users DROP COLUMN IF EXISTS auto_logout_hours;
+  END IF;
+
+  UPDATE users
+  SET session_timeout_hours = 4
+  WHERE session_timeout_hours IS NULL OR session_timeout_hours < 1 OR session_timeout_hours > 24;
+
+  FOR r IN
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'public.users'::regclass
+      AND contype = 'c'
+      AND pg_get_constraintdef(oid) ~* '\bsession_timeout_hours\b'
+  LOOP
+    EXECUTE format('ALTER TABLE public.users DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+
+  ALTER TABLE public.users
+    ADD CONSTRAINT chk_users_session_timeout_hours
+    CHECK (session_timeout_hours BETWEEN 1 AND 24);
+END $$;
 
 -- 2. Tabel Kategori Jurnal
 CREATE TABLE IF NOT EXISTS categories (
@@ -54,8 +97,10 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   body TEXT NOT NULL,
   entry_date DATE NOT NULL,
   entry_time TIME NULL,
-  time_of_day VARCHAR(16) NOT NULL CHECK (time_of_day IN ('morning', 'afternoon', 'evening', 'night')),
-  mood VARCHAR(24) NULL CHECK (mood IN ('tenang', 'senang', 'fokus', 'lelah', 'bersyukur', 'biasa')),
+  time_of_day VARCHAR(16) NOT NULL
+    CONSTRAINT chk_entries_time_of_day CHECK (time_of_day IN ('morning', 'afternoon', 'evening', 'night')),
+  mood VARCHAR(24) NULL
+    CONSTRAINT chk_entries_mood CHECK (mood IS NULL OR mood IN ('tenang', 'senang', 'fokus', 'lelah', 'bersyukur', 'biasa')),
   location_label VARCHAR(80) NULL,
   highlight VARCHAR(200) NULL,
   is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
@@ -65,11 +110,51 @@ CREATE TABLE IF NOT EXISTS journal_entries (
 );
 
 ALTER TABLE journal_entries
-  ADD COLUMN IF NOT EXISTS mood VARCHAR(24) NULL CHECK (mood IN ('tenang', 'senang', 'fokus', 'lelah', 'bersyukur', 'biasa'));
+  ADD COLUMN IF NOT EXISTS mood VARCHAR(24) NULL;
 ALTER TABLE journal_entries
   ADD COLUMN IF NOT EXISTS location_label VARCHAR(80) NULL;
 ALTER TABLE journal_entries
   ADD COLUMN IF NOT EXISTS highlight VARCHAR(200) NULL;
+
+-- Sinkronisasi aman CHECK constraint mood (mengganti constraint lama versi bahasa Inggris jika ada)
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'public.journal_entries'::regclass
+      AND contype = 'c'
+      AND pg_get_constraintdef(oid) ~* '\bmood\b'
+  LOOP
+    EXECUTE format('ALTER TABLE public.journal_entries DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+
+  ALTER TABLE public.journal_entries DROP CONSTRAINT IF EXISTS chk_entries_mood;
+
+  UPDATE public.journal_entries
+  SET mood = CASE LOWER(TRIM(mood))
+    WHEN 'calm' THEN 'tenang'
+    WHEN 'happy' THEN 'senang'
+    WHEN 'focused' THEN 'fokus'
+    WHEN 'tired' THEN 'lelah'
+    WHEN 'grateful' THEN 'bersyukur'
+    WHEN 'neutral' THEN 'biasa'
+    WHEN 'tenang' THEN 'tenang'
+    WHEN 'senang' THEN 'senang'
+    WHEN 'fokus' THEN 'fokus'
+    WHEN 'lelah' THEN 'lelah'
+    WHEN 'bersyukur' THEN 'bersyukur'
+    WHEN 'biasa' THEN 'biasa'
+    ELSE NULL
+  END
+  WHERE mood IS NOT NULL;
+
+  ALTER TABLE public.journal_entries
+    ADD CONSTRAINT chk_entries_mood
+    CHECK (mood IS NULL OR mood IN ('tenang', 'senang', 'fokus', 'lelah', 'bersyukur', 'biasa'));
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_entries_user_date_created
   ON journal_entries (user_id, entry_date DESC, created_at DESC);
@@ -87,6 +172,9 @@ CREATE INDEX IF NOT EXISTS idx_entries_user_mood
 CREATE INDEX IF NOT EXISTS idx_entries_user_favorites
   ON journal_entries (user_id, entry_date DESC)
   WHERE is_favorite = TRUE;
+
+-- Bersihkan indeks FTS ganda lama agar hanya tersisa idx_entries_fts_indonesian
+DROP INDEX IF EXISTS idx_entries_fts_id;
 
 CREATE INDEX IF NOT EXISTS idx_entries_fts_indonesian
   ON journal_entries

@@ -20,6 +20,7 @@ import {
   LOCATION_PRESETS,
   MOOD_META,
   MOOD_ORDER,
+  normalizeMoodValue,
 } from '@/lib/journal-meta';
 import {
   TIME_OF_DAY_META,
@@ -177,7 +178,7 @@ export function EntryComposer({
             setCategoryId(parsed.categoryId);
           }
           if (parsed.mood !== undefined) {
-            setMood(parsed.mood ?? null);
+            setMood(normalizeMoodValue(parsed.mood));
           }
           if (typeof parsed.locationLabel === 'string') {
             setLocationLabel(parsed.locationLabel);
@@ -412,9 +413,9 @@ export function EntryComposer({
           method: 'POST',
           body: formData,
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
         if (!res.ok) {
-          throw new Error(data.error || 'Gagal mengunggah foto.');
+          throw new Error(data?.error || `Gagal mengunggah foto (status ${res.status}).`);
         }
 
         uploaded.push({
@@ -474,9 +475,9 @@ export function EntryComposer({
           color_hex: newCategoryColor,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal membuat kategori.');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.category) {
+        throw new Error(data?.error || 'Gagal membuat kategori.');
       }
       onCategoryCreated?.(data.category);
       setCategoryId(data.category.id);
@@ -491,23 +492,26 @@ export function EntryComposer({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!body.trim()) {
+    const trimmedBody = body.trim();
+    if (!trimmedBody) {
       setError('Isi jurnal tidak boleh kosong.');
       return;
     }
+
+    const effectiveDate = entryDate.trim() || getLocalDateAndTime(timezone).date;
 
     setSubmitting(true);
     setError(null);
 
     const payload = {
-      category_id: categoryId || null,
+      category_id: categoryId.trim() || null,
       title: title.trim() || null,
       subtitle: subtitle.trim() || null,
-      body: body.trim(),
-      entry_date: entryDate,
-      entry_time: entryTime.trim() ? entryTime.trim() : null,
+      body: trimmedBody,
+      entry_date: effectiveDate,
+      entry_time: entryTime.trim() || null,
       time_of_day: timeOfDay,
-      mood,
+      mood: normalizeMoodValue(mood),
       location_label: locationLabel.trim() || null,
       highlight: highlight.trim() || null,
       is_favorite: isFavorite,
@@ -522,9 +526,11 @@ export function EntryComposer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal menyimpan catatan jurnal.');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.entry) {
+        throw new Error(
+          data?.error || `Gagal menyimpan catatan jurnal (status ${res.status}).`
+        );
       }
 
       clearStoredDraft();

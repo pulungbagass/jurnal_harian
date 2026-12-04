@@ -27,6 +27,13 @@ export async function PATCH(
     }
 
     const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json(
+        { error: 'Format payload JSON pembaruan tidak valid.' },
+        { status: 400 }
+      );
+    }
+
     const parsed = updateEntrySchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -65,7 +72,7 @@ export async function PATCH(
       );
       if (catCheck.rows.length === 0) {
         return NextResponse.json(
-          { error: 'Kategori yang dipilih tidak ditemukan.' },
+          { error: 'Kategori yang dipilih tidak ditemukan atau bukan milik akun Anda.' },
           { status: 400 }
         );
       }
@@ -82,12 +89,12 @@ export async function PATCH(
     }
     if (data.title !== undefined) {
       setClauses.push(`title = $${pIdx}`);
-      values.push(data.title && data.title.length > 0 ? data.title : null);
+      values.push(data.title);
       pIdx += 1;
     }
     if (data.subtitle !== undefined) {
       setClauses.push(`subtitle = $${pIdx}`);
-      values.push(data.subtitle && data.subtitle.length > 0 ? data.subtitle : null);
+      values.push(data.subtitle);
       pIdx += 1;
     }
     if (data.body !== undefined) {
@@ -117,16 +124,12 @@ export async function PATCH(
     }
     if (data.location_label !== undefined) {
       setClauses.push(`location_label = $${pIdx}`);
-      values.push(
-        data.location_label && data.location_label.length > 0 ? data.location_label : null
-      );
+      values.push(data.location_label);
       pIdx += 1;
     }
     if (data.highlight !== undefined) {
       setClauses.push(`highlight = $${pIdx}`);
-      values.push(
-        data.highlight && data.highlight.length > 0 ? data.highlight : null
-      );
+      values.push(data.highlight);
       pIdx += 1;
     }
     if (data.is_favorite !== undefined) {
@@ -222,6 +225,13 @@ export async function PATCH(
     }
 
     const updated = await fetchSingleUserEntry(user.id, id);
+    if (!updated) {
+      return NextResponse.json(
+        { error: 'Catatan jurnal tidak ditemukan setelah diperbarui.' },
+        { status: 404 }
+      );
+    }
+
     return NextResponse.json({ entry: updated });
   } catch (error) {
     return handleApiError(error, 'Gagal memperbarui catatan jurnal.');

@@ -18,6 +18,28 @@ export const MOOD_META: Record<EntryMood, { label: string }> = {
   biasa: { label: 'Biasa' },
 };
 
+const MOOD_ALIAS_MAP: Record<string, EntryMood> = {
+  tenang: 'tenang',
+  calm: 'tenang',
+  senang: 'senang',
+  happy: 'senang',
+  fokus: 'fokus',
+  focused: 'fokus',
+  bersyukur: 'bersyukur',
+  grateful: 'bersyukur',
+  lelah: 'lelah',
+  tired: 'lelah',
+  biasa: 'biasa',
+  neutral: 'biasa',
+};
+
+export function normalizeMoodValue(raw?: string | null): EntryMood | null {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  if (!key) return null;
+  return MOOD_ALIAS_MAP[key] ?? null;
+}
+
 export const LOCATION_PRESETS = ['Rumah', 'Kantor', 'Kafe', 'Perjalanan'] as const;
 
 export const SESSION_TIMEOUT_OPTIONS = [

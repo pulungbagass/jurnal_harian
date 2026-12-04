@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizeMoodValue } from '@/lib/journal-meta';
 
 const PRIVATE_HOSTNAME_PATTERNS = [
   /^localhost$/i,
@@ -147,90 +148,143 @@ export const pendingPhotoSchema = z.object({
 const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
 const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
+function isValidCalendarDate(dateStr: string): boolean {
+  if (!dateRegex.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function emptyStringToNull(val: unknown): unknown {
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed.length === 0 ? null : trimmed;
+  }
+  return val;
+}
+
+function preprocessCreateNullable(val: unknown): unknown {
+  const normalized = emptyStringToNull(val);
+  return normalized === undefined ? null : normalized;
+}
+
+function preprocessEntryTime(val: unknown, defaultUndefinedToNull: boolean): unknown {
+  const normalized = emptyStringToNull(val);
+  if (normalized === undefined) {
+    return defaultUndefinedToNull ? null : undefined;
+  }
+  if (typeof normalized === 'string') {
+    const withSeconds = normalized.match(/^([01]\d|2[0-3]):([0-5]\d):[0-5]\d$/);
+    if (withSeconds) {
+      return `${withSeconds[1]}:${withSeconds[2]}`;
+    }
+  }
+  return normalized;
+}
+
+function preprocessMoodInput(val: unknown, defaultUndefinedToNull: boolean): unknown {
+  const normalized = emptyStringToNull(val);
+  if (normalized === undefined) {
+    return defaultUndefinedToNull ? null : undefined;
+  }
+  if (normalized === null) return null;
+  if (typeof normalized === 'string') {
+    const mapped = normalizeMoodValue(normalized);
+    return mapped ?? normalized.toLowerCase();
+  }
+  return normalized;
+}
+
 export const createEntrySchema = z.object({
-  category_id: z.string().uuid('Kategori tidak valid.').nullable().optional(),
-  title: z
-    .string()
-    .trim()
-    .max(160, 'Judul maksimal 160 karakter.')
-    .nullable()
-    .optional(),
-  subtitle: z
-    .string()
-    .trim()
-    .max(255, 'Ringkasan singkat maksimal 255 karakter.')
-    .nullable()
-    .optional(),
+  category_id: z.preprocess(
+    preprocessCreateNullable,
+    z.string().uuid('Kategori tidak valid.').nullable()
+  ),
+  title: z.preprocess(
+    preprocessCreateNullable,
+    z.string().max(160, 'Judul maksimal 160 karakter.').nullable()
+  ),
+  subtitle: z.preprocess(
+    preprocessCreateNullable,
+    z.string().max(255, 'Ringkasan singkat maksimal 255 karakter.').nullable()
+  ),
   body: z
-    .string()
-    .refine((val) => val.trim().length > 0, 'Isi jurnal tidak boleh kosong.'),
+    .string({ error: 'Isi jurnal wajib diisi.' })
+    .transform((val) => val.trim())
+    .refine((val) => val.length > 0, 'Isi jurnal tidak boleh kosong.'),
   entry_date: z
-    .string()
-    .regex(dateRegex, 'Format tanggal harus YYYY-MM-DD.'),
-  entry_time: z
-    .string()
-    .regex(timeRegex, 'Format waktu harus HH:MM.')
-    .nullable()
-    .optional(),
+    .string({ error: 'Tanggal catatan wajib diisi.' })
+    .trim()
+    .regex(dateRegex, 'Format tanggal harus YYYY-MM-DD.')
+    .refine(isValidCalendarDate, 'Tanggal catatan tidak valid di kalender.'),
+  entry_time: z.preprocess(
+    (val) => preprocessEntryTime(val, true),
+    z.string().regex(timeRegex, 'Format waktu harus HH:MM.').nullable()
+  ),
   time_of_day: timeOfDayEnum,
-  mood: moodEnum.nullable().optional(),
-  location_label: z
-    .string()
-    .trim()
-    .max(80, 'Label lokasi maksimal 80 karakter.')
-    .nullable()
-    .optional(),
-  highlight: z
-    .string()
-    .trim()
-    .max(200, 'Sorotan momen maksimal 200 karakter.')
-    .nullable()
-    .optional(),
+  mood: z.preprocess(
+    (val) => preprocessMoodInput(val, true),
+    moodEnum.nullable()
+  ),
+  location_label: z.preprocess(
+    preprocessCreateNullable,
+    z.string().max(80, 'Label lokasi maksimal 80 karakter.').nullable()
+  ),
+  highlight: z.preprocess(
+    preprocessCreateNullable,
+    z.string().max(200, 'Sorotan momen maksimal 200 karakter.').nullable()
+  ),
   is_favorite: z.boolean().optional().default(false),
   photos: z.array(pendingPhotoSchema).max(4, 'Maksimal 4 foto per entri.').optional().default([]),
 });
 
 export const updateEntrySchema = z.object({
-  category_id: z.string().uuid('Kategori tidak valid.').nullable().optional(),
-  title: z
-    .string()
-    .trim()
-    .max(160, 'Judul maksimal 160 karakter.')
-    .nullable()
-    .optional(),
-  subtitle: z
-    .string()
-    .trim()
-    .max(255, 'Ringkasan singkat maksimal 255 karakter.')
-    .nullable()
-    .optional(),
+  category_id: z.preprocess(
+    emptyStringToNull,
+    z.string().uuid('Kategori tidak valid.').nullable().optional()
+  ),
+  title: z.preprocess(
+    emptyStringToNull,
+    z.string().max(160, 'Judul maksimal 160 karakter.').nullable().optional()
+  ),
+  subtitle: z.preprocess(
+    emptyStringToNull,
+    z.string().max(255, 'Ringkasan singkat maksimal 255 karakter.').nullable().optional()
+  ),
   body: z
     .string()
-    .refine((val) => val.trim().length > 0, 'Isi jurnal tidak boleh kosong.')
+    .transform((val) => val.trim())
+    .refine((val) => val.length > 0, 'Isi jurnal tidak boleh kosong.')
     .optional(),
   entry_date: z
     .string()
+    .trim()
     .regex(dateRegex, 'Format tanggal harus YYYY-MM-DD.')
+    .refine(isValidCalendarDate, 'Tanggal catatan tidak valid di kalender.')
     .optional(),
-  entry_time: z
-    .string()
-    .regex(timeRegex, 'Format waktu harus HH:MM.')
-    .nullable()
-    .optional(),
+  entry_time: z.preprocess(
+    (val) => preprocessEntryTime(val, false),
+    z.string().regex(timeRegex, 'Format waktu harus HH:MM.').nullable().optional()
+  ),
   time_of_day: timeOfDayEnum.optional(),
-  mood: moodEnum.nullable().optional(),
-  location_label: z
-    .string()
-    .trim()
-    .max(80, 'Label lokasi maksimal 80 karakter.')
-    .nullable()
-    .optional(),
-  highlight: z
-    .string()
-    .trim()
-    .max(200, 'Sorotan momen maksimal 200 karakter.')
-    .nullable()
-    .optional(),
+  mood: z.preprocess(
+    (val) => preprocessMoodInput(val, false),
+    moodEnum.nullable().optional()
+  ),
+  location_label: z.preprocess(
+    emptyStringToNull,
+    z.string().max(80, 'Label lokasi maksimal 80 karakter.').nullable().optional()
+  ),
+  highlight: z.preprocess(
+    emptyStringToNull,
+    z.string().max(200, 'Sorotan momen maksimal 200 karakter.').nullable().optional()
+  ),
   is_favorite: z.boolean().optional(),
   photos: z.array(pendingPhotoSchema).max(4, 'Maksimal 4 foto per entri.').optional(),
 });

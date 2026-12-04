@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { handleApiError, isValidUuid } from '@/lib/api-error';
 import { getAuthenticatedUser, verifySameOrigin } from '@/lib/auth';
-import { query, runTransaction } from '@/lib/db';
+import { query, runTransaction, type SqlTx } from '@/lib/db';
 import { fetchSingleUserEntry, fetchUserEntries } from '@/lib/entries-query';
+import { normalizeMoodValue } from '@/lib/journal-meta';
 import { createEntrySchema, moodEnum, timeOfDayEnum } from '@/lib/validation';
 
 export async function GET(request: NextRequest) {
@@ -23,7 +24,8 @@ export async function GET(request: NextRequest) {
     const timeOfDay = todParsed?.success ? todParsed.data : undefined;
 
     const rawMood = sp.get('mood');
-    const moodParsed = rawMood ? moodEnum.safeParse(rawMood) : null;
+    const normalizedMood = normalizeMoodValue(rawMood);
+    const moodParsed = normalizedMood ? moodEnum.safeParse(normalizedMood) : null;
     const mood = moodParsed?.success ? moodParsed.data : undefined;
 
     const rawCategory = sp.get('category_id');
@@ -70,6 +72,13 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json(
+        { error: 'Format payload JSON catatan jurnal tidak valid.' },
+        { status: 400 }
+      );
+    }
+
     const parsed = createEntrySchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -79,7 +88,9 @@ export async function POST(request: NextRequest) {
     }
 
     const data = parsed.data;
-    for (const photo of data.photos) {
+    const photos = data.photos ?? [];
+
+    for (const photo of photos) {
       if (!photo.blob_pathname.startsWith(`entries/${user.id}/`)) {
         return NextResponse.json(
           { error: 'Lampiran foto tidak valid untuk akun ini.' },
@@ -88,14 +99,14 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (data.category_id) {
+    if (data.category_id !== null) {
       const catCheck = await query<{ id: string }>(
         'SELECT id FROM categories WHERE id = $1::uuid AND user_id = $2::uuid LIMIT 1',
         [data.category_id, user.id]
       );
       if (catCheck.rows.length === 0) {
         return NextResponse.json(
-          { error: 'Kategori yang dipilih tidak ditemukan.' },
+          { error: 'Kategori yang dipilih tidak ditemukan atau bukan milik akun Anda.' },
           { status: 400 }
         );
       }
@@ -103,50 +114,68 @@ export async function POST(request: NextRequest) {
 
     const entryId = crypto.randomUUID();
 
-    await runTransaction((tx) => [
-      tx.query(
-        `INSERT INTO journal_entries (
-           id, user_id, category_id, title, subtitle, body,
-           entry_date, entry_time, time_of_day, mood, location_label, highlight, is_favorite
-         )
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::date, $8::time, $9, $10, $11, $12, $13)`,
-        [
-          entryId,
-          user.id,
-          data.category_id ?? null,
-          data.title && data.title.length > 0 ? data.title : null,
-          data.subtitle && data.subtitle.length > 0 ? data.subtitle : null,
-          data.body,
-          data.entry_date,
-          data.entry_time ?? null,
-          data.time_of_day,
-          data.mood ?? null,
-          data.location_label && data.location_label.length > 0 ? data.location_label : null,
-          data.highlight && data.highlight.length > 0 ? data.highlight : null,
-          data.is_favorite ?? false,
-        ]
-      ),
-      ...data.photos.map((photo, idx) =>
+    await runTransaction((tx: SqlTx) => {
+      const ops = [
         tx.query(
-          `INSERT INTO entry_photos (
-             entry_id, user_id, blob_url, blob_pathname,
-             mime_type, file_size_bytes, sort_order
+          `INSERT INTO journal_entries (
+             id, user_id, category_id, title, subtitle, body,
+             entry_date, entry_time, time_of_day, mood, location_label, highlight, is_favorite
            )
-           VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`,
+           VALUES (
+             $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
+             $7::date, $8::time, $9, $10, $11, $12, $13
+           )`,
           [
             entryId,
             user.id,
-            photo.blob_url,
-            photo.blob_pathname,
-            photo.mime_type,
-            photo.file_size_bytes,
-            idx,
+            data.category_id,
+            data.title,
+            data.subtitle,
+            data.body,
+            data.entry_date,
+            data.entry_time,
+            data.time_of_day,
+            data.mood,
+            data.location_label,
+            data.highlight,
+            data.is_favorite,
           ]
-        )
-      ),
-    ]);
+        ),
+      ];
+
+      for (let idx = 0; idx < photos.length; idx += 1) {
+        const photo = photos[idx];
+        ops.push(
+          tx.query(
+            `INSERT INTO entry_photos (
+               entry_id, user_id, blob_url, blob_pathname,
+               mime_type, file_size_bytes, sort_order
+             )
+             VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`,
+            [
+              entryId,
+              user.id,
+              photo.blob_url,
+              photo.blob_pathname,
+              photo.mime_type,
+              photo.file_size_bytes,
+              idx,
+            ]
+          )
+        );
+      }
+
+      return ops;
+    });
 
     const entry = await fetchSingleUserEntry(user.id, entryId);
+    if (!entry) {
+      return NextResponse.json(
+        { error: 'Catatan tersimpan, tetapi gagal memuat ulang entri baru.' },
+        { status: 500 }
+      );
+    }
+
     return NextResponse.json({ entry }, { status: 201 });
   } catch (error) {
     return handleApiError(error, 'Gagal menyimpan catatan jurnal.');
